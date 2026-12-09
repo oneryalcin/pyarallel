@@ -71,26 +71,37 @@ def test_limiter_budget_and_zero_leak_invariants(
 ) -> None:
     """Grants never exceed burst + rate * elapsed; abandoned waits leak 0 tokens."""
     clock = _FakeClock(start=100.0)
-    limiter = Limiter(RateLimit(rate, "second", burst=burst))
-    limiter._set_clock(clock)
+    limiter = Limiter._with_clock(RateLimit(rate, "second", burst=burst), clock)
 
     start = clock.now
     grants = 0
     for action, amount in steps:
         if action == "advance":
             clock.advance(amount)
+            # Burst ceiling: even after arbitrary idle time, at most `burst`
+            # tokens are immediately available (never > burst).
+            if amount > burst / rate + 1.0:
+                burst_grants = 0
+                while limiter._try_acquire() == 0.0:
+                    burst_grants += 1
+                    grants += 1
+                assert burst_grants <= burst
         elif action == "pause":
+            before_probe = limiter._probe()
             limiter.pause(amount)
+            if amount > 0:
+                # Non-stacking: furthest deadline wins, and wait is >= amount.
+                assert limiter._probe() >= max(before_probe, amount) - 1e-9
         elif action == "abandoned":
-            # Probe before and after an immediately-abandoned wait:
-            # token state must not change.
+            # Actually enter _try_acquire() and abort inside stop_wait(delay)
+            # or wait(timeout=0.0) when no token is available: 0 tokens leaked.
             before = limiter._probe()
-            granted = limiter._wait_interruptible(
-                timeout=0.0, stop_wait=lambda _d: True
-            )
-            assert not granted
-            after = limiter._probe()
-            assert abs(before - after) <= 1e-9
+            if before > 0:
+                granted = limiter._wait_interruptible(stop_wait=lambda d: d > 0)
+                assert not granted
+                assert not limiter.wait(timeout=0.0)
+                after = limiter._probe()
+                assert abs(before - after) <= 1e-9
         elif action == "acquire":
             delay = limiter._try_acquire()
             if delay == 0.0:
@@ -164,7 +175,9 @@ def test_differential_sync_async_map_parity(
     assert len(sync_res.successes()) + len(sync_res.failures()) == n
     assert len(async_res.successes()) + len(async_res.failures()) == n
 
-    if sync_res.status is RunStatus.COMPLETED:
+    if sync_res.status is RunStatus.COMPLETED or (
+        sync_res.status is RunStatus.ABORTED and window_size == 1
+    ):
         assert len(sync_res.successes()) == len(async_res.successes())
         assert len(sync_res.failures()) == len(async_res.failures())
         assert sync_res.ok_values() == async_res.ok_values()

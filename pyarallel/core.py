@@ -157,7 +157,9 @@ def _execute_outcome(
     attempts = retry.attempts if retry is not None else 1
     last_exc: Exception | None = None
     made = 0
-    stop_wait = stop._event.wait if stop is not None else None
+    stop_wait = stop._wait if stop is not None else None
+    if stop is not None and stop.stopped:
+        return _Outcome(None, Cancelled("cancelled by StopToken"), 0, 0.0)
     for attempt in range(attempts):
         if attempt > 0:
             if stop is not None and stop.stopped:
@@ -804,7 +806,7 @@ def _collected_map(
                     if deadline is not None
                     else None
                 )
-                stop_wait = stop._event.wait if stop is not None else None
+                stop_wait = stop._wait if stop is not None else None
                 if not bucket._wait_interruptible(timeout=budget, stop_wait=stop_wait):
                     if stop is not None and stop.stopped:
                         results[idx] = _Failure(
@@ -862,6 +864,10 @@ def _collected_map(
             error = outcome.error
             meta[idx] = (outcome.attempts, outcome.duration)
         if error is not None:
+            if stop is not None and stop.stopped and isinstance(error, Cancelled):
+                results[idx] = _Failure(error)
+                halt.stop(RunStatus.CANCELLED)
+                return
             results[idx] = _Failure(error)
             failures += 1
             if max_errors is not None and failures >= max_errors:
@@ -1125,7 +1131,7 @@ def _sequential_collected_map(
                     if deadline is not None
                     else None
                 )
-                stop_wait = stop._event.wait if stop is not None else None
+                stop_wait = stop._wait if stop is not None else None
                 if not bucket._wait_interruptible(timeout=budget, stop_wait=stop_wait):
                     if stop is not None and stop.stopped:
                         results[idx] = _Failure(

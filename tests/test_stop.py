@@ -367,7 +367,7 @@ class TestInterruptibleWaitFoundations:
         timer.start()
         try:
             t0 = time.monotonic()
-            granted = limiter._wait_interruptible(stop_wait=token._event.wait)
+            granted = limiter._wait_interruptible(stop_wait=token._wait)
             elapsed = time.monotonic() - t0
         finally:
             timer.cancel()
@@ -384,14 +384,17 @@ class TestInterruptibleWaitFoundations:
 
         token = StopToken()
         entered = threading.Event()
+        seen_items: list[int] = []
+        on_results: list[tuple[int, str]] = []
+        on_progress: list[tuple[int, int]] = []
 
         def always_fail(x: int) -> int:
+            seen_items.append(x)
             entered.set()
             raise RuntimeError(f"transient {x}")
 
         def stop_soon() -> None:
             entered.wait(timeout=2.0)
-            time.sleep(0.03)
             token.stop()
 
         stopper = threading.Thread(target=stop_soon, daemon=True)
@@ -400,11 +403,15 @@ class TestInterruptibleWaitFoundations:
         t0 = time.monotonic()
         result = parallel_map(
             always_fail,
-            [1],
+            [1, 2],
             workers=1,
+            window_size=2,
             sequential=sequential,
             retry=Retry(attempts=3, backoff=60.0, jitter=False),
+            max_errors=1,
             stop=token,
+            on_result=lambda r: on_results.append((r.index, type(r.error).__name__)),
+            on_progress=lambda done, total: on_progress.append((done, total)),
         )
         elapsed = time.monotonic() - t0
         stopper.join(timeout=2.0)
@@ -414,3 +421,10 @@ class TestInterruptibleWaitFoundations:
         assert elapsed < 1.0, (
             f"sequential={sequential}: retry backoff pinned for {elapsed:.2f}s"
         )
+        # Item 2 must never execute post-stop, and cancellation must not be
+        # misclassified as max_errors ABORTED or emit spurious callbacks.
+        assert seen_items == [1]
+        assert on_results == []
+        assert on_progress == []
+        assert all(isinstance(e, Cancelled) for _, e in result.failures())
+        assert result.item_results()[0].attempts == 1

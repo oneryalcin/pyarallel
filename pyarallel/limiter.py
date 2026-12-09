@@ -13,23 +13,8 @@ import asyncio
 import threading
 import time
 from collections.abc import Callable
-from typing import Protocol
 
 from .policies import RateLimit
-
-
-class _LimiterProtocol(Protocol):
-    """Internal runtime pacing contract shared by engines and future backends."""
-
-    def wait(self, timeout: float | None = None) -> bool: ...
-    def _wait_interruptible(
-        self,
-        timeout: float | None = None,
-        stop_wait: Callable[[float], bool] | None = None,
-    ) -> bool: ...
-    async def wait_async(self) -> None: ...
-    def pause(self, seconds: float) -> None: ...
-
 
 # Grant when within this fraction of a full token — avoids a float-precision
 # spin where a caller is repeatedly told to wait ~1e-17s for the remainder.
@@ -105,12 +90,13 @@ class Limiter:
                 return 0.0
             return max((1.0 - self._tokens) / self._rate, _MIN_WAIT)
 
-    def _set_clock(self, clock: Callable[[], float]) -> None:
-        """Replace the monotonic clock (test & simulator seam)."""
-        with self._lock:
-            self._clock = clock
-            self._updated = clock()
-            self._not_before = 0.0
+    @classmethod
+    def _with_clock(cls, rate_limit: RateLimit, clock: Callable[[], float]) -> Limiter:
+        """Construct a ``Limiter`` bound to a custom monotonic clock (test seam)."""
+        inst = cls(rate_limit)
+        inst._clock = clock
+        inst._updated = clock()
+        return inst
 
     def _wait_interruptible(
         self,
