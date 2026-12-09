@@ -6,7 +6,6 @@
 </div>
 <div align="center">
   <a href="https://github.com/oneryalcin/pyarallel/actions/workflows/ci.yml?query=branch%3Amain"><img src="https://github.com/oneryalcin/pyarallel/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
-  <a href="https://codspeed.io/oneryalcin/pyarallel?utm_source=badge"><img src="https://img.shields.io/badge/CodSpeed-Performance%20Tracked-blue?logo=data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMTYiIGhlaWdodD0iMTYiIHZpZXdCb3g9IjAgMCAxNiAxNiIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cub3JnLzIwMDAvc3ZnIj48cGF0aCBkPSJNOCAwTDAgOEw4IDE2TDE2IDhMOCAwWiIgZmlsbD0id2hpdGUiLz48L3N2Zz4=" alt="CodSpeed"></a>
   <a href="https://pypi.org/project/pyarallel/"><img src="https://img.shields.io/pypi/v/pyarallel" alt="PyPI"></a>
   <a href="https://pepy.tech/project/pyarallel"><img src="https://static.pepy.tech/badge/pyarallel/month" alt="PyPI downloads"></a>
   <a href="https://pypi.org/project/pyarallel/"><img src="https://img.shields.io/pypi/pyversions/pyarallel" alt="Python versions"></a>

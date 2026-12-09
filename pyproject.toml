@@ -68,10 +68,6 @@ test = [
     "pytest>=8.3.4",
     "pytest-asyncio>=0.23",
 ]
-benchmark = [
-    { include-group = "test" },
-    "pytest-codspeed>=4.3.0",
-]
 dev = [
     { include-group = "test" },
     "ruff>=0.15.0",
