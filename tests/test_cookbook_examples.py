@@ -243,14 +243,39 @@ def test_streaming_etl_recipe_executes():
 
 
 def test_readable_parallel_logs_recipe_executes(capsys):
-    """The readable-logs recipe runs end to end and prints whole blocks."""
-    ns: dict[str, Any] = {
-        "items": ["alpha", "beta", "gamma"],
-        "fetch": lambda item: [f"{item}-1", f"{item}-2"],
-    }
+    """The readable-logs recipe runs end to end, covers failure output, and
+    emits intact non-interleaved blocks across concurrent workers."""
+    import time
+
+    items = [f"item-{i}" for i in range(16)]
+
+    def fake_fetch(item: str) -> list[str]:
+        time.sleep(0.005)
+        if item == "item-7":
+            raise ValueError("upstream 500")
+        return [f"{item}-1", f"{item}-2"]
+
+    ns: dict[str, Any] = {"items": items, "fetch": fake_fetch}
     ran = _run_page(DOCS_ROOT / "docs/cookbook/readable-parallel-logs.md", ns)
     assert ran >= 1
-    assert ns["result"].ok
-    err = capsys.readouterr().err
-    for name in ("alpha", "beta", "gamma"):
-        assert f"fetching {name}\ngot 2 rows\n[{name}] done (1 attempt(s))" in err
+    assert len(ns["result"].successes()) == 15
+    assert len(ns["result"].failures()) == 1
+
+    lines = capsys.readouterr().err.splitlines()
+    # 15 successes * 3 lines + 1 failure * 1 line = 46 lines, zero interleaving.
+    assert len(lines) == 46
+    i = 0
+    seen_ok: set[str] = set()
+    seen_err: list[str] = []
+    while i < len(lines):
+        if lines[i].startswith("fetching "):
+            name = lines[i].removeprefix("fetching ")
+            assert lines[i + 1] == "got 2 rows"
+            assert lines[i + 2] == f"[{name}] done (1 attempt(s))"
+            seen_ok.add(name)
+            i += 3
+        else:
+            seen_err.append(lines[i])
+            i += 1
+    assert seen_ok == set(items) - {"item-7"}
+    assert seen_err == ["[item-7] failed: upstream 500"]

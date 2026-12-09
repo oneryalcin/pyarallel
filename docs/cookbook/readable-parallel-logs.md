@@ -15,8 +15,8 @@ cached the original stream.
 
 `pyarallel` gives you a simpler, lock-free pattern: **return the log alongside
 the value, and print the whole block in `on_result=`**. Because `on_result=`
-always runs on the driver thread, each item's output prints atomically with no
-locks and no stream replacement.
+always runs on the driver thread, item blocks print sequentially and never
+interleave with each other — no locks and no stream replacement.
 
 ## The Pattern
 
@@ -36,8 +36,8 @@ def task(item: str) -> tuple[list[str], str]:
 
 
 def show(r: ItemResult[tuple[list[str], str]]) -> None:
-    label = r.key if r.key is not None else r.index
-    if r.ok:
+    label = r.key if isinstance(r.key, str) else str(r.index)
+    if r.ok and r.value is not None:
         _, log = r.value
         print(f"{log}[{label}] done ({r.attempts} attempt(s))", file=sys.stderr)
     else:
@@ -56,7 +56,7 @@ result = parallel_map(
 Passing `item_key=` lets `show()` print a real identifier (`"order-42"`)
 instead of a positional index (`r.index`).
 
-## What This Pattern Cannot Handle
+## Trade-offs and Variations
 
 - **Logs emitted before an unhandled exception are lost.** If `fetch(item)`
   raises mid-task, the local `io.StringIO()` never returns to `on_result=`.
@@ -66,7 +66,7 @@ instead of a positional index (`r.index`).
 - **Streaming `parallel_iter` / `async_parallel_iter`.** Streaming APIs yield
   `ItemResult` directly instead of taking `on_result=` — print each block in
   your `for r in parallel_iter(...)` loop on the consumer thread/loop for the
-  exact same guarantee.
+  exact same non-interleaving guarantee.
 
 ## Why Pyarallel Does Not Capture `stdout`/`stderr`
 
