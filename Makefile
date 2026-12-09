@@ -4,7 +4,7 @@ help:
 	@echo "Available commands:"
 	@echo "  make test         Run pytest suite"
 	@echo "  make check        Fast inner-loop gate (ruff check/format, mypy, pytest)"
-	@echo "  make verify       Full local CI mirror (check + smoke.py + strict mkdocs)"
+	@echo "  make verify       Full local CI mirror (check + pyright + examples + smoke + strict mkdocs)"
 	@echo "  make docs-serve   Start mkdocs development server"
 	@echo "  make docs-deploy  Deploy documentation to GitHub Pages"
 	@echo "  make format      Format code with ruff"
@@ -35,7 +35,10 @@ check: lint
 	uv run pytest -o addopts= -q
 
 verify: check
+	uvx pyright tests/typing_assertions.py
 	uv run python tests/smoke.py
+	uv run python examples/resilience_demo.py
+	uv run python examples/07_production_api_job.py
 	DISABLE_MKDOCS_2_WARNING=true uv run mkdocs build --strict
 
 clean:

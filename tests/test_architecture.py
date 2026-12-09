@@ -4,21 +4,25 @@ Moves recurring review rules from prose (``AGENTS.md``, ``devx-principles.md``)
 into deterministic static checks so violations fail CI with an actionable
 message:
 
-1. **Zero runtime dependencies:** ``pyarallel/`` may import only Python stdlib
-   and its own submodules.
+1. **Zero runtime dependencies:** ``pyarallel/`` (including any future
+   subpackages) may import only Python stdlib and its own submodules.
 2. **Module dependency DAG:** ``core.py`` and ``aio.py`` remain isolated twin
-   engines; ``_run.py`` stays runtime-agnostic and I/O-free; leaf modules stay
-   leaves.
-3. **Sync/async option parity:** every parameter added to a sync entrypoint or
-   ``TypedDict`` option surface must exist on its async twin (and vice versa)
-   unless explicitly listed as an intentional runtime difference.
-4. **Public docstrings:** every object in ``pyarallel.__all__`` must have a
-   non-empty docstring.
+   engines; ``_run.py`` stays runtime-agnostic and I/O-free (explicit stdlib
+   allowlist); leaf modules stay leaves; the internal import graph is acyclic.
+3. **Sync/async & entrypoint/TypedDict parity:** every option added to a sync
+   entrypoint must exist on its async twin AND on its corresponding
+   ``TypedDict`` option surface (and vice versa), with matching defaults and
+   parameter kinds unless explicitly listed as an intentional difference.
+4. **Public docstrings:** every object in ``pyarallel.__all__`` must define
+   its own non-empty docstring (not inherited from ``Exception``/``Enum`` and
+   not a synthesized ``@dataclass`` signature docstring).
 """
 
 from __future__ import annotations
 
 import ast
+import dataclasses
+import enum
 import inspect
 import sys
 from pathlib import Path
@@ -30,7 +34,7 @@ from pyarallel import aio, core
 
 PKG_DIR = Path(__file__).parent.parent / "pyarallel"
 
-# Allowed internal (relative or pyarallel.*) imports per module.
+# Allowed internal imports per module (dotted path relative to pyarallel/).
 # Adding a new internal edge is a deliberate architectural decision.
 _ALLOWED_INTERNAL_IMPORTS: dict[str, set[str]] = {
     "__init__": {
@@ -63,19 +67,9 @@ _ALLOWED_INTERNAL_IMPORTS: dict[str, set[str]] = {
     "stop": set(),
 }
 
-# _run.py is documented as runtime-agnostic bookkeeping with no I/O.
-_FORBIDDEN_RUN_STDLIB = {
-    "asyncio",
-    "concurrent",
-    "http",
-    "multiprocessing",
-    "os",
-    "pathlib",
-    "socket",
-    "sqlite3",
-    "subprocess",
-    "urllib",
-}
+# _run.py is shared runtime-agnostic bookkeeping with no I/O; enforce an
+# explicit allowlist rather than a leaky denylist.
+_ALLOWED_RUN_STDLIB = {"__future__", "collections", "math", "typing"}
 
 _SYNC_ONLY_OPTIONS = {
     "executor",
@@ -88,9 +82,21 @@ _ASYNC_ONLY_OPTIONS = {"concurrency", "task_timeout"}
 _SYNC_ONLY_DECORATOR_OPTIONS = {"executor", "workers"}
 
 
-def _module_imports(path: Path) -> tuple[set[str], set[str]]:
-    """Return ``(internal_modules, external_top_level_modules)`` for *path*."""
-    tree = ast.parse(path.read_text(), filename=str(path))
+def _iter_package_modules() -> list[tuple[str, Path]]:
+    """Yield ``(dotted_module_name, path)`` for every ``.py`` in ``pyarallel/``."""
+    modules: list[tuple[str, Path]] = []
+    for path in sorted(PKG_DIR.rglob("*.py")):
+        if "__pycache__" in path.parts:
+            continue
+        rel = path.relative_to(PKG_DIR).with_suffix("")
+        dotted = ".".join(rel.parts)
+        modules.append((dotted, path))
+    return modules
+
+
+def _parse_imports(source: str, filename: str = "<probe>") -> tuple[set[str], set[str]]:
+    """Return ``(internal_modules, external_top_level_modules)`` for *source*."""
+    tree = ast.parse(source, filename=filename)
     internal: set[str] = set()
     external: set[str] = set()
     for node in ast.walk(tree):
@@ -102,34 +108,66 @@ def _module_imports(path: Path) -> tuple[set[str], set[str]]:
                     for alias in node.names:
                         internal.add(alias.name.split(".")[0])
             elif node.module:
-                top = node.module.split(".")[0]
-                if top == "pyarallel":
-                    parts = node.module.split(".")
+                parts = node.module.split(".")
+                if parts[0] == "pyarallel":
                     if len(parts) > 1:
                         internal.add(parts[1])
+                    else:
+                        # `from pyarallel import core` imports internal submodule
+                        # or package-root symbol (which pulls in __init__).
+                        for alias in node.names:
+                            name = alias.name.split(".")[0]
+                            internal.add(
+                                name
+                                if name in _ALLOWED_INTERNAL_IMPORTS
+                                else "__init__"
+                            )
                 else:
-                    external.add(top)
+                    external.add(parts[0])
         elif isinstance(node, ast.Import):
             for alias in node.names:
-                top = alias.name.split(".")[0]
-                if top == "pyarallel":
-                    parts = alias.name.split(".")
-                    if len(parts) > 1:
-                        internal.add(parts[1])
+                parts = alias.name.split(".")
+                if parts[0] == "pyarallel":
+                    internal.add(parts[1] if len(parts) > 1 else "__init__")
                 else:
-                    external.add(top)
+                    external.add(parts[0])
     return internal, external
+
+
+def _module_imports(path: Path) -> tuple[set[str], set[str]]:
+    return _parse_imports(path.read_text(), filename=str(path))
+
+
+def _has_own_docstring(obj: object) -> bool:
+    """Return True iff *obj* defines its own non-empty docstring.
+
+    Unlike ``inspect.getdoc()``, this does not inherit docstrings from base
+    classes (``Exception``, ``Enum``) and rejects ``@dataclass`` auto-generated
+    signature docstrings like ``Foo(x: int)``.
+    """
+    raw = (
+        getattr(obj, "__dict__", {}).get("__doc__")
+        if inspect.isclass(obj)
+        else (getattr(obj, "__doc__", None))
+    )
+    if not isinstance(raw, str) or not raw.strip():
+        return False
+    return not (
+        inspect.isclass(obj)
+        and dataclasses.is_dataclass(obj)
+        and raw.startswith(f"{obj.__name__}(")
+    )
 
 
 def test_zero_runtime_dependencies() -> None:
     """pyarallel promises zero runtime dependencies: only stdlib imports."""
     stdlib = sys.stdlib_module_names | {"__future__"}
     violations: list[str] = []
-    for path in sorted(PKG_DIR.glob("*.py")):
+    for dotted, path in _iter_package_modules():
         _, external = _module_imports(path)
         non_stdlib = sorted(external - stdlib)
         if non_stdlib:
-            violations.append(f"{path.name}: {non_stdlib}")
+            violations.append(f"{dotted}: {non_stdlib}")
     assert not violations, (
         "Non-stdlib import(s) found in pyarallel/ (zero-dependency product promise): "
         + "; ".join(violations)
@@ -137,34 +175,55 @@ def test_zero_runtime_dependencies() -> None:
 
 
 def test_module_dependency_dag() -> None:
-    """Enforce the documented module boundaries (e.g. core.py ⊥ aio.py)."""
-    actual_modules = {p.stem for p in PKG_DIR.glob("*.py")}
+    """Enforce documented module boundaries (e.g. core ⊥ aio) and acyclicity."""
+    modules = _iter_package_modules()
+    actual_modules = {dotted for dotted, _ in modules}
     unknown = sorted(actual_modules - set(_ALLOWED_INTERNAL_IMPORTS))
     assert not unknown, (
         f"New module(s) {unknown} must declare their allowed internal imports in "
         "tests/test_architecture.py::_ALLOWED_INTERNAL_IMPORTS."
     )
 
+    graph: dict[str, set[str]] = {}
     violations: list[str] = []
-    for path in sorted(PKG_DIR.glob("*.py")):
+    for dotted, path in modules:
         internal, _ = _module_imports(path)
-        allowed = _ALLOWED_INTERNAL_IMPORTS[path.stem]
+        graph[dotted] = internal
+        allowed = _ALLOWED_INTERNAL_IMPORTS[dotted]
         forbidden = sorted(internal - allowed)
         if forbidden:
             violations.append(
-                f"{path.name} imports {forbidden} (allowed: {sorted(allowed)})"
+                f"{dotted} imports {forbidden} (allowed: {sorted(allowed)})"
             )
     assert not violations, "Internal module boundary violation(s): " + "; ".join(
         violations
     )
 
+    # Verify the internal import graph is strictly acyclic.
+    visiting: set[str] = set()
+    visited: set[str] = set()
+
+    def _dfs(node: str) -> None:
+        if node in visited:
+            return
+        assert node not in visiting, f"Cycle detected in internal imports at {node!r}"
+        visiting.add(node)
+        for nxt in sorted(graph.get(node, ())):
+            _dfs(nxt)
+        visiting.remove(node)
+        visited.add(node)
+
+    for dotted in sorted(graph):
+        _dfs(dotted)
+
 
 def test_run_module_has_no_io_or_runtime_imports() -> None:
     """_run.py is shared runtime-agnostic bookkeeping with no I/O."""
     _, external = _module_imports(PKG_DIR / "_run.py")
-    forbidden = sorted(external & _FORBIDDEN_RUN_STDLIB)
-    assert not forbidden, (
-        f"_run.py must stay runtime-agnostic and I/O-free; found imports: {forbidden}"
+    unexpected = sorted(external - _ALLOWED_RUN_STDLIB)
+    assert not unexpected, (
+        f"_run.py must stay runtime-agnostic and I/O-free; unexpected imports: "
+        f"{unexpected} (allowed: {sorted(_ALLOWED_RUN_STDLIB)})"
     )
 
 
@@ -208,14 +267,40 @@ def test_sync_async_parameter_parity(
     sync_only: set[str],
     async_only: set[str],
 ) -> None:
-    """New options must ship on both twin engines unless intentionally asymmetric."""
-    sync_params = set(inspect.signature(sync_fn).parameters)  # type: ignore[arg-type]
-    async_params = set(inspect.signature(async_fn).parameters)  # type: ignore[arg-type]
+    """New options must ship on both twin engines with matching kind & default."""
+    sync_sig = inspect.signature(sync_fn)  # type: ignore[arg-type]
+    async_sig = inspect.signature(async_fn)  # type: ignore[arg-type]
+    sync_params = set(sync_sig.parameters)
+    async_params = set(async_sig.parameters)
     assert sync_params - async_params == sync_only, (
         f"{name}: unexpected sync-only parameter drift"
     )
     assert async_params - sync_params == async_only, (
         f"{name}: unexpected async-only parameter drift"
+    )
+    for param in sorted(sync_params & async_params):
+        sp = sync_sig.parameters[param]
+        ap = async_sig.parameters[param]
+        assert sp.kind == ap.kind, (
+            f"{name}.{param}: kind mismatch (sync={sp.kind}, async={ap.kind})"
+        )
+        # Skip sentinel object identity (decorators use private _UNSET sentinels).
+        if (
+            type(sp.default) is object
+            and type(ap.default) is object
+            and sp.default is not inspect.Parameter.empty
+            and ap.default is not inspect.Parameter.empty
+        ):
+            continue
+        assert sp.default == ap.default, (
+            f"{name}.{param}: default mismatch "
+            f"(sync={sp.default!r}, async={ap.default!r})"
+        )
+
+
+def _typeddict_keys(td: type) -> set[str]:
+    return set(getattr(td, "__optional_keys__", ())) | set(
+        getattr(td, "__required_keys__", ())
     )
 
 
@@ -231,8 +316,8 @@ def test_sync_async_typeddict_option_parity(
     name: str, sync_td: type, async_td: type
 ) -> None:
     """Decorator per-call TypedDict option surfaces must stay in lockstep."""
-    sync_keys = set(sync_td.__annotations__)
-    async_keys = set(async_td.__annotations__)
+    sync_keys = _typeddict_keys(sync_td)
+    async_keys = _typeddict_keys(async_td)
     assert sync_keys - async_keys == _SYNC_ONLY_OPTIONS, (
         f"{name}: unexpected sync-only TypedDict option drift"
     )
@@ -241,11 +326,79 @@ def test_sync_async_typeddict_option_parity(
     )
 
 
+@pytest.mark.parametrize(
+    ("name", "fn", "td"),
+    [
+        ("parallel_map", pyarallel.parallel_map, core.SyncMapOptions),
+        ("parallel_starmap", pyarallel.parallel_starmap, core.SyncStarmapOptions),
+        ("parallel_iter", pyarallel.parallel_iter, core.SyncStreamOptions),
+        ("async_parallel_map", pyarallel.async_parallel_map, aio.AsyncMapOptions),
+        (
+            "async_parallel_starmap",
+            pyarallel.async_parallel_starmap,
+            aio.AsyncStarmapOptions,
+        ),
+        ("async_parallel_iter", pyarallel.async_parallel_iter, aio.AsyncStreamOptions),
+    ],
+)
+def test_entrypoint_matches_typeddict_options(name: str, fn: object, td: type) -> None:
+    """Every keyword-only option on an entrypoint must exist on its TypedDict."""
+    sig = inspect.signature(fn)  # type: ignore[arg-type]
+    kw_only = {
+        p_name
+        for p_name, p in sig.parameters.items()
+        if p.kind is inspect.Parameter.KEYWORD_ONLY
+    }
+    td_keys = _typeddict_keys(td)
+    assert kw_only == td_keys, (
+        f"{name} keyword-only params ({sorted(kw_only)}) != "
+        f"{td.__name__} keys ({sorted(td_keys)})"
+    )
+
+
 def test_every_public_export_has_docstring() -> None:
-    """Every object in pyarallel.__all__ must carry a non-empty docstring."""
+    """Every object in pyarallel.__all__ must define its own non-empty docstring."""
     missing = [
         name
         for name in sorted(pyarallel.__all__)
-        if not (inspect.getdoc(getattr(pyarallel, name)) or "").strip()
+        if not _has_own_docstring(getattr(pyarallel, name))
     ]
-    assert not missing, f"Public export(s) missing docstrings: {missing}"
+    assert not missing, f"Public export(s) missing own docstrings: {missing}"
+
+
+# --- Meta-tests: prove the guardrails catch the violations they claim -------
+
+
+def test_parse_imports_catches_package_root_bypass() -> None:
+    """Regression for A1: `from pyarallel import core` and `import pyarallel`."""
+    internal, _ = _parse_imports("from pyarallel import core\n")
+    assert "core" in internal
+    internal2, _ = _parse_imports("import pyarallel\n")
+    assert "__init__" in internal2
+    internal3, _ = _parse_imports("from pyarallel import parallel_map\n")
+    assert "__init__" in internal3
+
+
+def test_has_own_docstring_rejects_inherited_and_dataclass_synthetic() -> None:
+    """Regression for A3: inherited Exception/Enum and synthetic dataclass docs."""
+
+    class UndocError(Exception):
+        pass
+
+    class UndocEnum(enum.Enum):
+        A = 1
+
+    @dataclasses.dataclass
+    class UndocData:
+        x: int
+
+    @dataclasses.dataclass
+    class DocData:
+        """Real docstring."""
+
+        x: int
+
+    assert not _has_own_docstring(UndocError)
+    assert not _has_own_docstring(UndocEnum)
+    assert not _has_own_docstring(UndocData)
+    assert _has_own_docstring(DocData)
