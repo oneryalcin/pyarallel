@@ -349,3 +349,68 @@ class TestPacingSpinRegression:
         cpu_used = time.process_time() - cpu_before
         assert r.status is RunStatus.CANCELLED
         assert cpu_used < 0.2
+
+
+class TestInterruptibleWaitFoundations:
+    """StopToken wakes rate-limit waits and retry backoffs immediately."""
+
+    def test_limiter_wait_interruptible_wakes_immediately_and_consumes_nothing(
+        self,
+    ) -> None:
+        from pyarallel import Limiter, RateLimit
+
+        limiter = Limiter(RateLimit(0.05, "second", burst=1))  # 20s per token
+        assert limiter.wait(timeout=0.1)  # drain the 1 burst token
+
+        token = StopToken()
+        timer = threading.Timer(0.05, token.stop)
+        timer.start()
+        try:
+            t0 = time.monotonic()
+            granted = limiter._wait_interruptible(stop_wait=token._event.wait)
+            elapsed = time.monotonic() - t0
+        finally:
+            timer.cancel()
+
+        assert not granted
+        assert elapsed < 0.5, f"expected instant wakeup, took {elapsed:.2f}s"
+        assert limiter._probe() > 15.0  # no token was consumed
+
+    @pytest.mark.parametrize("sequential", [False, True])
+    def test_sync_retry_backoff_wakes_immediately_on_stop(
+        self, sequential: bool
+    ) -> None:
+        from pyarallel import Retry
+
+        token = StopToken()
+        entered = threading.Event()
+
+        def always_fail(x: int) -> int:
+            entered.set()
+            raise RuntimeError(f"transient {x}")
+
+        def stop_soon() -> None:
+            entered.wait(timeout=2.0)
+            time.sleep(0.03)
+            token.stop()
+
+        stopper = threading.Thread(target=stop_soon, daemon=True)
+        stopper.start()
+
+        t0 = time.monotonic()
+        result = parallel_map(
+            always_fail,
+            [1],
+            workers=1,
+            sequential=sequential,
+            retry=Retry(attempts=3, backoff=60.0, jitter=False),
+            stop=token,
+        )
+        elapsed = time.monotonic() - t0
+        stopper.join(timeout=2.0)
+
+        assert result.status is RunStatus.CANCELLED
+        assert not result.ok
+        assert elapsed < 1.0, (
+            f"sequential={sequential}: retry backoff pinned for {elapsed:.2f}s"
+        )

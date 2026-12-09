@@ -13,20 +13,19 @@ from __future__ import annotations
 
 import asyncio
 import tempfile
-import threading
-import time
 from pathlib import Path
 
 import pytest
-from hypothesis import given, settings
-from hypothesis import strategies as st
 
-from pyarallel import (
+hypothesis = pytest.importorskip("hypothesis")
+from hypothesis import given, settings  # noqa: E402
+from hypothesis import strategies as st  # noqa: E402
+
+from pyarallel import (  # noqa: E402
     Limiter,
     RateLimit,
     Retry,
     RunStatus,
-    StopToken,
     async_parallel_iter,
     async_parallel_map,
     parallel_iter,
@@ -100,63 +99,6 @@ def test_limiter_budget_and_zero_leak_invariants(
     elapsed = clock.now - start
     # Upper bound: initial burst + accrued tokens over elapsed time (with float slack).
     assert grants <= burst + rate * elapsed + 1e-6
-
-
-def test_limiter_wait_interruptible_wakes_immediately_and_consumes_nothing() -> None:
-    """StopToken wakes a rate-limited waiter immediately without consuming a token."""
-    limiter = Limiter(RateLimit(0.05, "second", burst=1))  # 20s per token
-    assert limiter.wait(timeout=0.1)  # drain the 1 burst token
-
-    token = StopToken()
-    timer = threading.Timer(0.05, token.stop)
-    timer.start()
-    try:
-        t0 = time.monotonic()
-        granted = limiter._wait_interruptible(stop_wait=token._event.wait)
-        elapsed = time.monotonic() - t0
-    finally:
-        timer.cancel()
-
-    assert not granted
-    assert elapsed < 0.5, f"expected instant wakeup, took {elapsed:.2f}s"
-    assert limiter._probe() > 15.0  # no token was consumed
-
-
-@pytest.mark.parametrize("sequential", [False, True])
-def test_sync_retry_backoff_wakes_immediately_on_stop(sequential: bool) -> None:
-    """A long retry backoff wakes immediately on StopToken instead of pinning."""
-    token = StopToken()
-    entered = threading.Event()
-
-    def always_fail(x: int) -> int:
-        entered.set()
-        raise RuntimeError(f"transient {x}")
-
-    def stop_soon() -> None:
-        entered.wait(timeout=2.0)
-        time.sleep(0.03)
-        token.stop()
-
-    stopper = threading.Thread(target=stop_soon, daemon=True)
-    stopper.start()
-
-    t0 = time.monotonic()
-    result = parallel_map(
-        always_fail,
-        [1],
-        workers=1,
-        sequential=sequential,
-        retry=Retry(attempts=3, backoff=60.0, jitter=False),
-        stop=token,
-    )
-    elapsed = time.monotonic() - t0
-    stopper.join(timeout=2.0)
-
-    assert result.status is RunStatus.CANCELLED
-    assert not result.ok
-    assert elapsed < 1.0, (
-        f"sequential={sequential}: retry backoff pinned for {elapsed:.2f}s"
-    )
 
 
 # --- Differential sync vs async parity (Hypothesis) -------------------------
