@@ -13,8 +13,23 @@ import asyncio
 import threading
 import time
 from collections.abc import Callable
+from typing import Protocol
 
 from .policies import RateLimit
+
+
+class _LimiterProtocol(Protocol):
+    """Internal runtime pacing contract shared by engines and future backends."""
+
+    def wait(self, timeout: float | None = None) -> bool: ...
+    def _wait_interruptible(
+        self,
+        timeout: float | None = None,
+        stop_wait: Callable[[float], bool] | None = None,
+    ) -> bool: ...
+    async def wait_async(self) -> None: ...
+    def pause(self, seconds: float) -> None: ...
+
 
 # Grant when within this fraction of a full token — avoids a float-precision
 # spin where a caller is repeatedly told to wait ~1e-17s for the remainder.
@@ -90,6 +105,39 @@ class Limiter:
                 return 0.0
             return max((1.0 - self._tokens) / self._rate, _MIN_WAIT)
 
+    def _set_clock(self, clock: Callable[[], float]) -> None:
+        """Replace the monotonic clock (test & simulator seam)."""
+        with self._lock:
+            self._clock = clock
+            self._updated = clock()
+            self._not_before = 0.0
+
+    def _wait_interruptible(
+        self,
+        timeout: float | None = None,
+        stop_wait: Callable[[float], bool] | None = None,
+    ) -> bool:
+        """Block until a token is granted, waking immediately on *stop_wait*.
+
+        If *stop_wait* is provided (e.g. ``stop._event.wait``), sleeps wait on
+        that event rather than ``time.sleep`` so cancellation wakes up
+        immediately with zero polling and zero token consumption.
+        """
+        deadline = (self._clock() + timeout) if timeout is not None else None
+        while True:
+            if stop_wait is not None and stop_wait(0.0):
+                return False
+            delay = self._try_acquire()
+            if delay <= 0:
+                return True
+            if deadline is not None and self._clock() + delay > deadline:
+                return False
+            if stop_wait is not None:
+                if stop_wait(delay):
+                    return False
+            else:
+                time.sleep(delay)
+
     def wait(self, timeout: float | None = None) -> bool:
         """Block the calling thread until a token is granted.
 
@@ -100,14 +148,7 @@ class Limiter:
         sleeping the budget away. This is what lets a driver honor a
         total ``timeout=`` while pacing submissions.
         """
-        deadline = (self._clock() + timeout) if timeout is not None else None
-        while True:
-            delay = self._try_acquire()
-            if delay <= 0:
-                return True
-            if deadline is not None and self._clock() + delay > deadline:
-                return False
-            time.sleep(delay)
+        return self._wait_interruptible(timeout=timeout)
 
     async def wait_async(self) -> None:
         """Await until a token is granted."""

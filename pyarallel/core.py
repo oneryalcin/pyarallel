@@ -135,6 +135,7 @@ def _execute_outcome(
     item: Any,
     retry: Retry | None = None,
     limiter: Limiter | None = None,
+    stop: StopToken | None = None,
 ) -> _Outcome:
     """Run one item to its final outcome, counting attempts and timing.
 
@@ -147,16 +148,36 @@ def _execute_outcome(
     A server-mandated wait (``Retry.wait_from``) also pauses the limiter —
     even on the final attempt, so a 429 from a task that is about to give
     up still slows the rest of the pool.
+
+    When *stop* is provided (thread / sequential paths), retry backoff and
+    retry pacing wake immediately on cancellation instead of pinning the
+    worker thread for a long ``Retry-After`` delay.
     """
     start = time.perf_counter()
     attempts = retry.attempts if retry is not None else 1
     last_exc: Exception | None = None
     made = 0
+    stop_wait = stop._event.wait if stop is not None else None
     for attempt in range(attempts):
+        if attempt > 0:
+            if stop is not None and stop.stopped:
+                return _Outcome(
+                    None,
+                    Cancelled("cancelled before retry"),
+                    made,
+                    time.perf_counter() - start,
+                )
+            if limiter is not None and not limiter._wait_interruptible(
+                stop_wait=stop_wait
+            ):
+                return _Outcome(
+                    None,
+                    Cancelled("cancelled while waiting to retry"),
+                    made,
+                    time.perf_counter() - start,
+                )
         made = attempt + 1
         try:
-            if attempt > 0 and limiter is not None:
-                limiter.wait()
             value = fn(item)
         except Exception as exc:
             last_exc = exc
@@ -170,7 +191,16 @@ def _execute_outcome(
                     server_wait if server_wait is not None else retry._delay(attempt)
                 )
                 if delay > 0:
-                    time.sleep(delay)
+                    if stop_wait is not None:
+                        if stop_wait(delay):
+                            return _Outcome(
+                                None,
+                                Cancelled("cancelled during retry backoff"),
+                                made,
+                                time.perf_counter() - start,
+                            )
+                    else:
+                        time.sleep(delay)
         else:
             return _Outcome(value, None, made, time.perf_counter() - start)
     return _Outcome(None, last_exc, made, time.perf_counter() - start)
@@ -361,6 +391,7 @@ def _build_task_fn(
     executor: ExecutorType,
     retry: Retry | None,
     limiter: Limiter | None,
+    stop: StopToken | None = None,
 ) -> Callable[..., _Outcome]:
     """Compose the per-item callable: process-safe target, then execution.
 
@@ -400,6 +431,7 @@ def _build_task_fn(
         task_fn,
         retry=retry,
         limiter=limiter if executor == "thread" else None,
+        stop=stop if executor == "thread" else None,
     )
 
 
@@ -617,7 +649,7 @@ def _collected_map(
     behavior benchmarked in the v0.6 plan.
     """
     bucket = _as_limiter(rate_limit)
-    task_fn = _build_task_fn(fn, executor, retry, bucket)
+    task_fn = _build_task_fn(fn, executor, retry, bucket, stop)
     window = (
         window_size
         if window_size is not None
@@ -766,46 +798,24 @@ def _collected_map(
                 results[idx] = _timeout_failure(timeout, idx)
                 halt.stop(RunStatus.TIMED_OUT)
                 return False
-            if bucket is not None and stop is None:
-                # No token: one bounded wait. The limiter predicts —
-                # a grant beyond the budget returns False immediately
-                # and times the run out now, not at the deadline.
-                budget: float | None = None
-                if deadline is not None:
-                    budget = max(0.0, deadline - time.monotonic())
-                if not bucket.wait(timeout=budget):
-                    # timeout= wins over rate-limit pacing; this item
-                    # was never submitted — mark its slot, stop admitting.
-                    assert timeout is not None
-                    results[idx] = _timeout_failure(timeout, idx)
-                    halt.stop(RunStatus.TIMED_OUT)
-                    return False
-            elif bucket is not None:
-                assert stop is not None  # the fast path took stop is None
-                # Token present: ~100ms slices so a cancel lands
-                # promptly even while rate-limited. A failed slice means
-                # the limiter PREDICTED the grant exceeds the slice and
-                # returned immediately (deep review F1: looping without
-                # sleeping here was a busy-spin at 100% CPU) — sleep the
-                # slice, then re-check.
-                while True:
-                    slice_budget = 0.1
-                    if deadline is not None:
-                        slice_budget = min(max(0.0, deadline - time.monotonic()), 0.1)
-                    if bucket.wait(timeout=slice_budget):
-                        break
-                    if stop.stopped:
+            if bucket is not None:
+                budget = (
+                    max(0.0, deadline - time.monotonic())
+                    if deadline is not None
+                    else None
+                )
+                stop_wait = stop._event.wait if stop is not None else None
+                if not bucket._wait_interruptible(timeout=budget, stop_wait=stop_wait):
+                    if stop is not None and stop.stopped:
                         results[idx] = _Failure(
                             Cancelled("cancelled while waiting for a rate-limit slot")
                         )
                         halt.stop(RunStatus.CANCELLED)
-                        return False
-                    if deadline is not None and time.monotonic() >= deadline:
+                    else:
                         assert timeout is not None
                         results[idx] = _timeout_failure(timeout, idx)
                         halt.stop(RunStatus.TIMED_OUT)
-                        return False
-                    time.sleep(slice_budget)  # > 0: deadline gate above
+                    return False
             if executor == "thread":
 
                 def _run_and_enqueue(value: Any, item_idx: int = idx) -> _Outcome:
@@ -1050,7 +1060,7 @@ def _sequential_collected_map(
     engine. ``worker_init`` runs once, here, in the calling thread.
     """
     bucket = _as_limiter(rate_limit)
-    task_fn = _build_task_fn(fn, "thread", retry, bucket)
+    task_fn = _build_task_fn(fn, "thread", retry, bucket, stop)
     total = _total_if_known(items)
     deadline = (time.monotonic() + timeout) if timeout is not None else None
     results: list[Any] = []
@@ -1109,45 +1119,23 @@ def _sequential_collected_map(
                 results[idx] = _timeout_failure(timeout, idx)
                 halt.stop(RunStatus.TIMED_OUT)
                 break
-            if bucket is not None and stop is None:
-                # No token: one bounded, predicting wait (see the
-                # windowed engine — grant beyond budget times out now).
-                budget: float | None = None
-                if deadline is not None:
-                    budget = max(0.0, deadline - time.monotonic())
-                if not bucket.wait(timeout=budget):
-                    assert timeout is not None
-                    results[idx] = _timeout_failure(timeout, idx)
-                    halt.stop(RunStatus.TIMED_OUT)
-                    break
-            elif bucket is not None:
-                assert stop is not None  # the fast path took stop is None
-                # Token present: sliced, and a failed slice SLEEPS
-                # (deep review F1 — the limiter's early return made a
-                # sleepless loop a busy-spin). The item must NOT run
-                # once the token has stopped.
-                paced_out = False
-                while True:
-                    slice_budget = 0.1
-                    if deadline is not None:
-                        slice_budget = min(max(0.0, deadline - time.monotonic()), 0.1)
-                    if bucket.wait(timeout=slice_budget):
-                        break
-                    if stop.stopped:
+            if bucket is not None:
+                budget = (
+                    max(0.0, deadline - time.monotonic())
+                    if deadline is not None
+                    else None
+                )
+                stop_wait = stop._event.wait if stop is not None else None
+                if not bucket._wait_interruptible(timeout=budget, stop_wait=stop_wait):
+                    if stop is not None and stop.stopped:
                         results[idx] = _Failure(
                             Cancelled("cancelled while waiting for a rate-limit slot")
                         )
                         halt.stop(RunStatus.CANCELLED)
-                        paced_out = True
-                        break
-                    if deadline is not None and time.monotonic() >= deadline:
+                    else:
                         assert timeout is not None
                         results[idx] = _timeout_failure(timeout, idx)
                         halt.stop(RunStatus.TIMED_OUT)
-                        paced_out = True
-                        break
-                    time.sleep(slice_budget)  # > 0: deadline gate above
-                if paced_out:
                     break
             if stop is not None and stop.stopped:
                 # The token flipped while this item paced or queued —
@@ -1157,6 +1145,14 @@ def _sequential_collected_map(
                 break
             outcome = task_fn(item)
             meta[idx] = (outcome.attempts, outcome.duration)
+            if (
+                stop is not None
+                and stop.stopped
+                and isinstance(outcome.error, Cancelled)
+            ):
+                results[idx] = _Failure(outcome.error)
+                halt.stop(RunStatus.CANCELLED)
+                break
             if outcome.error is not None:
                 results[idx] = _Failure(outcome.error)
                 failures += 1
