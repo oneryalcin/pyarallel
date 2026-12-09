@@ -37,6 +37,7 @@ nav:
     - Secrets Rotation: cookbook/secrets-rotation.md
     - Streaming ETL: cookbook/streaming-etl.md
     - NCBI / Entrez Batch: cookbook/ncbi-entrez-batch.md
+    - Keep Parallel Logs Readable: cookbook/readable-parallel-logs.md
     - CPU-Bound Fan-Out: cookbook/cpu-fanout.md
   - User Guide:
     - Advanced Features: user-guide/advanced-features.md

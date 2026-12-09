@@ -42,6 +42,9 @@ silently does the wrong thing.
 - [**Bulk Secrets Rotation**](secrets-rotation.md) — rotate thousands of
   credentials with identity-keyed resume so a crash never rotates the
   same secret twice.
+- [**Keep Logs from Parallel Tasks Readable**](readable-parallel-logs.md) —
+  buffer per-item logs in the task and print whole blocks from `on_result=` on
+  the driver thread without locks or global stream hijacking.
 
 ## Data & science
 

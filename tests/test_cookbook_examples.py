@@ -240,3 +240,17 @@ def test_streaming_etl_recipe_executes():
     assert ran >= 1
     total = sum(len(b) for b in written) + len(ns.get("output_buffer", []))
     assert total == 25  # every row transformed, none lost
+
+
+def test_readable_parallel_logs_recipe_executes(capsys):
+    """The readable-logs recipe runs end to end and prints whole blocks."""
+    ns: dict[str, Any] = {
+        "items": ["alpha", "beta", "gamma"],
+        "fetch": lambda item: [f"{item}-1", f"{item}-2"],
+    }
+    ran = _run_page(DOCS_ROOT / "docs/cookbook/readable-parallel-logs.md", ns)
+    assert ran >= 1
+    assert ns["result"].ok
+    err = capsys.readouterr().err
+    for name in ("alpha", "beta", "gamma"):
+        assert f"fetching {name}\ngot 2 rows\n[{name}] done (1 attempt(s))" in err
