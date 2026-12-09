@@ -36,7 +36,7 @@ import pyarallel
 
 DOCS_ROOT = Path(__file__).parent.parent
 SKIP_MARKER = "<!-- docs-check: skip -->"
-FENCE = re.compile(r"(?:^|\n)([^\n]*)\n```python\n(.*?)```", re.DOTALL)
+FENCE = re.compile(r"(?:^|\n)([^\n]*)\n[ \t]*```python\n(.*?)\n[ \t]*```", re.DOTALL)
 
 # User-facing pages only — development plans quote historical APIs.
 PAGES = sorted(
@@ -87,15 +87,9 @@ def _signature_params(fn: Any) -> set[str] | None:
     return set(sig.parameters)
 
 
-@pytest.mark.parametrize(("page", "idx", "src"), _ALL_CASES)
-def test_pyarallel_kwargs_are_real(page: Path, idx: int, src: str) -> None:
-    """Every keyword passed to a pyarallel callable in the docs must
-    exist in its real signature — stale kwargs are how renamed options
-    linger in examples."""
-    try:
-        tree = ast.parse(src)
-    except SyntaxError:
-        pytest.skip("top-level await block — covered by the compile gate")
+def _check_kwargs_in_source(src: str) -> list[str]:
+    """Return invalid keyword diagnostics for pyarallel calls in *src*."""
+    tree = ast.parse(src)
     problems = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
@@ -104,13 +98,14 @@ def test_pyarallel_kwargs_are_real(page: Path, idx: int, src: str) -> None:
         label = ""
         if isinstance(node.func, ast.Name) and node.func.id in _API:
             fn, label = _API[node.func.id], node.func.id
-        elif (
-            isinstance(node.func, ast.Attribute)
-            and isinstance(node.func.value, ast.Name)
-            and (node.func.value.id, node.func.attr) in _ATTR_API
+        elif isinstance(node.func, ast.Attribute) and isinstance(
+            node.func.value, ast.Name
         ):
-            key = (node.func.value.id, node.func.attr)
-            fn, label = _ATTR_API[key], ".".join(key)
+            if node.func.value.id == "pyarallel" and node.func.attr in _API:
+                fn, label = _API[node.func.attr], f"pyarallel.{node.func.attr}"
+            elif (node.func.value.id, node.func.attr) in _ATTR_API:
+                key = (node.func.value.id, node.func.attr)
+                fn, label = _ATTR_API[key], ".".join(key)
         if fn is None:
             continue
         params = _signature_params(fn)
@@ -119,7 +114,22 @@ def test_pyarallel_kwargs_are_real(page: Path, idx: int, src: str) -> None:
         for kw in node.keywords:
             if kw.arg is not None and kw.arg not in params:
                 problems.append(f"{label}(... {kw.arg}=...) — no such parameter")
+    return problems
+
+
+@pytest.mark.parametrize(("page", "idx", "src"), _ALL_CASES)
+def test_pyarallel_kwargs_are_real(page: Path, idx: int, src: str) -> None:
+    """Every keyword passed to a pyarallel callable in the docs must
+    exist in its real signature — stale kwargs are how renamed options
+    linger in examples."""
+    problems = _check_kwargs_in_source(src)
     assert not problems, f"{page.name}#{idx}: " + "; ".join(problems)
+
+
+def test_gate2_catches_async_and_qualified_bad_kwargs() -> None:
+    """Regression for A4: top-level await and module-qualified calls are checked."""
+    assert _check_kwargs_in_source("await async_parallel_map(f, xs, batch_size=4)")
+    assert _check_kwargs_in_source("pyarallel.parallel_map(f, xs, batch_size=4)")
 
 
 # --- Gate 3: execute the feasible pages against fakes ----------------------
@@ -171,7 +181,7 @@ def _run_page(page: Path, namespace: dict[str, Any]) -> int:
             for n in ast.walk(tree)
         ):
             continue  # async narrative blocks: compile-gated only
-        exec(compile(tree, f"{page.name}#{idx}", "exec"), namespace)  # noqa: S102
+        exec(compile(tree, f"{page.name}#{idx}", "exec"), namespace)
         ran += 1
     return ran
 

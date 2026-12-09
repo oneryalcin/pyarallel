@@ -208,7 +208,7 @@ class _FakeAPI:
 
 def _serve(api: _FakeAPI) -> ThreadingHTTPServer:
     class Handler(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:  # noqa: N802 (http.server API)
+        def do_GET(self) -> None:
             status, payload, retry_after = api.respond(self.path.rsplit("/", 1)[-1])
             body = json.dumps(payload).encode()
             self.send_response(status)

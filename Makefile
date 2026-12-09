@@ -1,12 +1,14 @@
-.PHONY: help test docs-serve docs-deploy format lint clean build publish
+.PHONY: help test check verify docs-serve docs-deploy format lint clean build publish
 
 help:
 	@echo "Available commands:"
 	@echo "  make test         Run pytest suite"
+	@echo "  make check        Fast inner-loop gate (ruff check/format, mypy, pytest)"
+	@echo "  make verify       Full local CI mirror (check + pyright + examples + smoke + strict mkdocs)"
 	@echo "  make docs-serve   Start mkdocs development server"
 	@echo "  make docs-deploy  Deploy documentation to GitHub Pages"
 	@echo "  make format      Format code with ruff"
-	@echo "  make lint        Run ruff check + mypy"
+	@echo "  make lint        Run ruff check + format check + mypy"
 	@echo "  make clean       Remove build artifacts"
 	@echo "  make build       Build package"
 	@echo "  make publish     (removed) push a v* tag — release.yml publishes via PyPI trusted publishing"
@@ -25,8 +27,19 @@ format:
 	uv run ruff check --fix .
 
 lint:
-	uv run ruff check .
+	uv run ruff check pyarallel tests examples benchmarks
+	uv run ruff format --check pyarallel tests examples benchmarks
 	uv run mypy pyarallel/ tests/typing_assertions.py
+
+check: lint
+	uv run pytest -o addopts= -q
+
+verify: check
+	uvx pyright tests/typing_assertions.py
+	uv run python tests/smoke.py
+	uv run python examples/resilience_demo.py
+	uv run python examples/07_production_api_job.py
+	DISABLE_MKDOCS_2_WARNING=true uv run mkdocs build --strict
 
 clean:
 	rm -rf build/
