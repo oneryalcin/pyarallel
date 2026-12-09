@@ -601,20 +601,21 @@ class TestOnResult:
         await async_parallel_map(work, [1], checkpoint=checkpoint, checkpoint_key=int)
 
         submitted = []
+        submitted_event = asyncio.Event()
         original_create_task = asyncio.create_task
 
         def capture_task(coro):
             task = original_create_task(coro)
             if getattr(getattr(coro, "cr_code", None), "co_name", None) == "_run":
                 submitted.append(task)
+                submitted_event.set()
             return task
 
         monkeypatch.setattr(aio.asyncio, "create_task", capture_task)
 
         async def source():
             yield 0
-            while not submitted:
-                await asyncio.sleep(0)
+            await submitted_event.wait()
             await submitted[0]  # done, but not yet absorbed
             yield 1  # checkpoint hit must not jump ahead of item 0
 
@@ -646,12 +647,14 @@ class TestOnResult:
         await async_parallel_map(work, [1], checkpoint=checkpoint, checkpoint_key=int)
 
         submitted = []
+        submitted_event = asyncio.Event()
         original_create_task = asyncio.create_task
 
         def capture_task(coro):
             task = original_create_task(coro)
             if getattr(getattr(coro, "cr_code", None), "co_name", None) == "_run":
                 submitted.append(task)
+                submitted_event.set()
             return task
 
         monkeypatch.setattr(aio.asyncio, "create_task", capture_task)
@@ -660,8 +663,7 @@ class TestOnResult:
         async def source():
             pulled.append(0)
             yield 0
-            while not submitted:
-                await asyncio.sleep(0)
+            await submitted_event.wait()
             await submitted[0]
             pulled.append(1)
             yield 1

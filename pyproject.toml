@@ -50,8 +50,13 @@ testpaths = [
 line-length = 88
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "UP", "B", "SIM"]
-# E/W=pycodestyle, F=pyflakes, I=isort, UP=pyupgrade, B=bugbear, SIM=simplify
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "ASYNC", "RUF006", "RUF100"]
+# E/W=pycodestyle, F=pyflakes, I=isort, UP=pyupgrade, B=bugbear, SIM=simplify,
+# ASYNC=async footguns, RUF006=dangling asyncio tasks, RUF100=unused noqa
+ignore = [
+    # async_parallel_* intentionally expose `timeout=` as part of the public API.
+    "ASYNC109",
+]
 
 [tool.ruff.lint.isort]
 known-first-party = ["pyarallel"]

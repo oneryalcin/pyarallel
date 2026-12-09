@@ -104,7 +104,7 @@ class _QuotaState:
 
 def _make_server(quota: _QuotaState) -> ThreadingHTTPServer:
     class Handler(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:  # noqa: N802 (http.server API)
+        def do_GET(self) -> None:
             if self.path == "/stats":
                 body = json.dumps(quota.snapshot()).encode()
                 self.send_response(200)

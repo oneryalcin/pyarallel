@@ -95,7 +95,10 @@ def test_pyarallel_kwargs_are_real(page: Path, idx: int, src: str) -> None:
     try:
         tree = ast.parse(src)
     except SyntaxError:
-        pytest.skip("top-level await block — covered by the compile gate")
+        # Top-level await / async for / async with blocks are valid doc pedagogy;
+        # wrap them in an async function so Gate 2 still checks their kwargs.
+        wrapped = "async def _doc():\n" + textwrap.indent(src, "    ")
+        tree = ast.parse(wrapped)
     problems = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
@@ -171,7 +174,7 @@ def _run_page(page: Path, namespace: dict[str, Any]) -> int:
             for n in ast.walk(tree)
         ):
             continue  # async narrative blocks: compile-gated only
-        exec(compile(tree, f"{page.name}#{idx}", "exec"), namespace)  # noqa: S102
+        exec(compile(tree, f"{page.name}#{idx}", "exec"), namespace)
         ran += 1
     return ran
 
