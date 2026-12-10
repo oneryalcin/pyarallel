@@ -21,24 +21,12 @@ from pyarallel import (
     parallel_iter,
     parallel_map,
 )
-
-
-class FakeClock:
-    def __init__(self, start: float = 100.0) -> None:
-        self.now = start
-
-    def __call__(self) -> float:
-        return self.now
-
-    def advance(self, seconds: float) -> None:
-        self.now += seconds
+from pyarallel.testing import FakeClock
 
 
 def make_limiter(rate: float, burst: int = 1) -> tuple[Limiter, FakeClock]:
-    limiter = Limiter(RateLimit(rate, "second", burst=burst))
-    clock = FakeClock()
-    limiter._clock = clock
-    limiter._updated = clock()
+    clock = FakeClock(start=100.0)
+    limiter = Limiter(RateLimit(rate, "second", burst=burst), clock=clock)
     return limiter, clock
 
 
