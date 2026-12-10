@@ -95,6 +95,27 @@ class _HttpRetryIf:
         return status in self.statuses
 
 
+class _HttpThrottleIf:
+    """``throttle_if`` for ``Retry.for_http`` — only explicit HTTP throttle statuses.
+
+    Unlike ``_HttpRetryIf``, exceptions without a status (e.g. ``ConnectionError``)
+    return ``False`` so network blips are retried without cutting an adaptive
+    limiter's rate.
+    """
+
+    __slots__ = ("statuses", "extract")
+
+    def __init__(
+        self, statuses: frozenset[int], extract: Callable[[Exception], Any]
+    ) -> None:
+        self.statuses = statuses
+        self.extract = extract
+
+    def __call__(self, exc: Exception) -> bool:
+        status = _http_status(self.extract(exc))
+        return status is not None and status in self.statuses
+
+
 class _HttpWaitFrom:
     """``wait_from`` for ``Retry.for_http`` — picklable, see above."""
 
@@ -188,6 +209,7 @@ class Retry:
     on: tuple[type[Exception], ...] | None = None
     retry_if: Callable[[Exception], bool] | None = None
     wait_from: Callable[[Exception], float | None] | None = None
+    throttle_if: Callable[[Exception], bool] | None = None
     max_server_wait: float | None = 600.0
 
     def __post_init__(self) -> None:
@@ -265,6 +287,9 @@ class Retry:
             on=on,
             retry_if=_HttpRetryIf(frozenset(statuses), extract),
             wait_from=_HttpWaitFrom(extract),
+            throttle_if=_HttpThrottleIf(
+                frozenset(statuses) & frozenset({429, 503}), extract
+            ),
         )
 
     def _delay(self, attempt: int) -> float:
@@ -279,6 +304,14 @@ class Retry:
         if self.on is not None and not isinstance(exc, self.on):
             return False
         return self.retry_if is None or self.retry_if(exc)
+
+    def _is_throttle(self, exc: Exception) -> bool:
+        """True if *exc* signals upstream rate throttling for adaptive limiters."""
+        if self.throttle_if is None:
+            return False
+        if self.on is not None and not isinstance(exc, self.on):
+            return False
+        return self.throttle_if(exc)
 
     def _server_wait(self, exc: Exception) -> float | None:
         """Server-mandated wait extracted from *exc*, or None.

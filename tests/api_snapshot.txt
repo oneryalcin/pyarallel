@@ -16,8 +16,9 @@ ItemResult (class)(index: 'int', value: 'R | None | object' = <sentinel>, error:
   ItemResult.key (attribute)
   ItemResult.ok (property)
   ItemResult.value (attribute)
-Limiter (class)(rate_limit: 'RateLimit') -> 'None'
+Limiter (class)(rate_limit: 'RateLimit', *, adaptive: 'bool' = False) -> 'None'
   Limiter.pause(self, seconds: 'float') -> 'None'
+  Limiter.rate (property)
   Limiter.wait(self, timeout: 'float | None' = None) -> 'bool'
   Limiter.wait_async(self) -> 'None'
 ParallelResult (class)(entries: 'list[Any]', *, status: 'RunStatus' = <RunStatus.COMPLETED: 'completed'>, meta: 'list[tuple[int, float]] | None' = None, keys: 'list[str | int | bytes | None] | None' = None) -> 'None'
@@ -37,7 +38,7 @@ RateLimit (class)(count: 'float', per: "Literal['second', 'minute', 'hour']" = '
   RateLimit.count (attribute)
   RateLimit.per (attribute)
   RateLimit.per_second (property)
-Retry (class)(attempts: 'int' = 3, backoff: 'float' = 1.0, max_delay: 'float' = 60.0, jitter: 'bool' = True, on: 'tuple[type[Exception], ...] | None' = None, retry_if: 'Callable[[Exception], bool] | None' = None, wait_from: 'Callable[[Exception], float | None] | None' = None, max_server_wait: 'float | None' = 600.0) -> None
+Retry (class)(attempts: 'int' = 3, backoff: 'float' = 1.0, max_delay: 'float' = 60.0, jitter: 'bool' = True, on: 'tuple[type[Exception], ...] | None' = None, retry_if: 'Callable[[Exception], bool] | None' = None, wait_from: 'Callable[[Exception], float | None] | None' = None, throttle_if: 'Callable[[Exception], bool] | None' = None, max_server_wait: 'float | None' = 600.0) -> None
   Retry.attempts (attribute)
   Retry.backoff (attribute)
   Retry.for_http(*, on: 'tuple[type[Exception], ...]', statuses: 'set[int] | frozenset[int]' = frozenset({429, 503}), response: 'Callable[[Exception], Any] | None' = None, attempts: 'int' = 3, backoff: 'float' = 1.0, max_delay: 'float' = 60.0, jitter: 'bool' = True, max_server_wait: 'float | None' = 600.0) -> 'Retry'
@@ -46,6 +47,7 @@ Retry (class)(attempts: 'int' = 3, backoff: 'float' = 1.0, max_delay: 'float' = 
   Retry.max_server_wait (attribute)
   Retry.on (attribute)
   Retry.retry_if (attribute)
+  Retry.throttle_if (attribute)
   Retry.wait_from (attribute)
 RunStatus (enum): COMPLETED, TIMED_OUT, ABORTED, CANCELLED
 StopToken (class)() -> 'None'
