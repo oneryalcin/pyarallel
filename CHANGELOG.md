@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- New: `KeyedBreaker` and `Skipped` (#61) — per-target circuit breaker for
+  collected sync (`executor="thread"` / `sequential=True`) and async maps.
+  Trips a single key after `threshold` user-classified refusals (`trip_on=`)
+  within `within` seconds, bypasses `Retry` for refusals, skips remaining items
+  for that key as `Skipped(reason, key=...)` without tripping `max_errors`, and
+  supports half-open probing after `cooldown`.
 - New: opt-in bounded `drain=` on `parallel_map`, `parallel_starmap`,
   `async_parallel_map`, `async_parallel_starmap`, and `@parallel` /
   `@async_parallel` (#55). When a run stops (`StopToken`, `max_errors`, or

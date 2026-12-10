@@ -34,6 +34,7 @@ from ._run import (
     _validate_max_errors,
     _validate_timeout,
 )
+from .breaker import KeyedBreaker
 from .checkpoint import _open_checkpoint
 from .limiter import Limiter, _as_limiter
 from .policies import RateLimit, Retry
@@ -44,6 +45,7 @@ from .result import (
     ItemResult,
     ParallelResult,
     RunStatus,
+    Skipped,
     _Failure,
     _item_result,
     _Outcome,
@@ -115,6 +117,7 @@ class AsyncMapOptions(TypedDict, total=False):
     max_errors: int | None
     stop: StopToken | None
     drain: float | None
+    breaker: KeyedBreaker | None
 
 
 class AsyncStarmapOptions(TypedDict, total=False):
@@ -130,6 +133,7 @@ class AsyncStarmapOptions(TypedDict, total=False):
     retry: Retry | None
     item_key: Callable[[tuple[Any, ...]], str | int | bytes] | None
     drain: float | None
+    breaker: KeyedBreaker | None
 
 
 class AsyncStreamOptions(TypedDict, total=False):
@@ -152,6 +156,7 @@ async def _async_execute_outcome(
     retry: Retry | None = None,
     task_timeout: float | None = None,
     limiter: Limiter | None = None,
+    breaker: KeyedBreaker | None = None,
 ) -> _Outcome:
     """Run one async item to its final outcome, counting attempts and timing.
 
@@ -184,6 +189,8 @@ async def _async_execute_outcome(
                 value = await fn(item)
         except Exception as exc:
             last_exc = exc
+            if breaker is not None and breaker._matches_refusal(exc):
+                break
             if retry is None or not retry._should_retry(exc):
                 if (
                     limiter is not None
@@ -232,6 +239,7 @@ async def async_parallel_map[T, R](
     max_errors: int | None = None,
     stop: StopToken | None = None,
     drain: float | None = None,
+    breaker: KeyedBreaker | None = None,
 ) -> ParallelResult[R]:
     """Execute an async *fn* over *items* concurrently.
 
@@ -334,6 +342,7 @@ async def async_parallel_map[T, R](
         max_errors=max_errors,
         stop=stop,
         drain=drain,
+        breaker=breaker,
     )
 
 
@@ -356,6 +365,7 @@ async def _async_collected_map(
     max_errors: int | None,
     stop: StopToken | None = None,
     drain: float | None = None,
+    breaker: KeyedBreaker | None = None,
 ) -> ParallelResult[Any]:
     """The async collected-map engine: bounded admission through a window.
 
@@ -378,6 +388,7 @@ async def _async_collected_map(
     keys: list[str | int | bytes | None] = []
     in_flight: dict[asyncio.Task[_Outcome], int] = {}
     started: set[asyncio.Task[_Outcome]] = set()
+    breaker_probe: dict[int, tuple[str | int | bytes, bool]] = {}
     completions: asyncio.Queue[
         tuple[asyncio.Task[Any] | None, int, _Outcome | None, BaseException | None]
     ] = asyncio.Queue()
@@ -430,7 +441,12 @@ async def _async_collected_map(
                 if drain is not None:
                     started.add(task)
                 outcome = await _async_execute_outcome(
-                    fn, item, retry, task_timeout=task_timeout, limiter=limiter
+                    fn,
+                    item,
+                    retry,
+                    task_timeout=task_timeout,
+                    limiter=limiter,
+                    breaker=breaker,
                 )
         except BaseException as exc:
             completions.put_nowait((task, idx, None, exc))
@@ -486,12 +502,18 @@ async def _async_collected_map(
             error = outcome.error
             meta[idx] = (outcome.attempts, outcome.duration)
         if error is not None:
+            if breaker is not None and idx in breaker_probe:
+                bkey_p, is_p = breaker_probe.pop(idx)
+                breaker._on_exception(bkey_p, error, is_probe=is_p)
             results[idx] = _Failure(error)
             failures += 1
             if max_errors is not None and failures >= max_errors:
                 halt.stop(RunStatus.ABORTED)
         else:
             assert outcome is not None
+            if breaker is not None and idx in breaker_probe:
+                bkey_p, is_p = breaker_probe.pop(idx)
+                breaker._on_success(bkey_p, is_probe=is_p)
             results[idx] = outcome.value
             if store is not None:
                 store.put(idx, results[idx])
@@ -580,6 +602,17 @@ async def _async_collected_map(
                 results[idx] = _timeout_failure(timeout, idx)
                 halt.stop(RunStatus.TIMED_OUT)
                 return False
+            if breaker is not None:
+                bkey = breaker._extract_key(item)
+                allowed, is_probe = breaker._admit(bkey)
+                if not allowed:
+                    results[idx] = _Failure(Skipped(f"breaker:{bkey!s}", key=bkey))
+                    completions.put_nowait((None, idx, None, None))
+                    _drain_completions()
+                    if halt.stopped:
+                        return False
+                    continue
+                breaker_probe[idx] = (bkey, is_probe)
             task = asyncio.create_task(_run(item, idx))
             in_flight[task] = idx
             return True
@@ -673,6 +706,12 @@ async def _async_collected_map(
                 _drain_completions()
 
         unresolved = list(in_flight.values()) + unstarted_indices
+        if breaker is not None:
+            for idx in unresolved:
+                if idx in breaker_probe:
+                    bkey_p, is_p = breaker_probe.pop(idx)
+                    if is_p:
+                        breaker._on_probe_aborted(bkey_p)
         if halt.timed_out:
             assert timeout is not None
             _mark_timeout_indices(results, unresolved, timeout)
@@ -733,6 +772,7 @@ async def async_parallel_starmap[R](
     retry: Retry | None = None,
     item_key: Callable[[tuple[Any, ...]], str | int | bytes] | None = None,
     drain: float | None = None,
+    breaker: KeyedBreaker | None = None,
 ) -> ParallelResult[R]:
     """Like ``async_parallel_map`` but unpacks each item as ``fn(*args)``.
 
@@ -755,6 +795,7 @@ async def async_parallel_starmap[R](
         retry=retry,
         item_key=item_key,
         drain=drain,
+        breaker=breaker,
     )
 
 

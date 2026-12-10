@@ -393,6 +393,43 @@ result = parallel_map(fetch, users, workers=10,
 Streaming APIs accept `max_errors` too — the stream ends after the Nth
 failure is yielded, with no placeholder items for unseen input.
 
+## Per-Target Circuit Breaker — `KeyedBreaker`
+
+When fanning out across many hosts or tenants, `max_errors=` is too blunt: one
+host returning `403` / WAF challenges or `ConnectionRefusedError` should stop
+hitting *that host* without retrying it and without aborting healthy targets.
+
+```python
+from urllib.parse import urlsplit
+from pyarallel import KeyedBreaker, Retry, Skipped, parallel_map
+
+breaker = KeyedBreaker(
+    key=lambda url: urlsplit(url).hostname or "",
+    trip_on=lambda exc: isinstance(exc, ConnectionRefusedError),
+    threshold=2,
+    within=600.0,
+    cooldown=3600.0,  # or None to stay open for the rest of the run
+)
+result = parallel_map(
+    fetch,
+    urls,
+    workers=16,
+    breaker=breaker,
+    retry=Retry(attempts=3),
+)
+skipped = [e for _, e in result.failures() if isinstance(e, Skipped)]
+```
+
+- Refusal classification is always explicit via `trip_on=` (never inferred) and
+  **wins over `Retry`** so refusing targets are never retried.
+- Remaining items for a tripped key are reported as `Skipped` (carrying
+  `.key` and `.reason`), do not count toward `max_errors`, and are not
+  checkpointed as done.
+- After `cooldown` seconds, one half-open probe is admitted; success closes the
+  key and another refusal re-opens it.
+- Supported on `executor="thread"`, `sequential=True`, and async collected
+  maps (`executor="process"` / `"interpreter"` raise `ValueError`).
+
 ## The Admission Window
 
 Every API — collected and streaming — admits work through a bounded

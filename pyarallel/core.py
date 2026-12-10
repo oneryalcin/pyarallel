@@ -51,6 +51,7 @@ from ._run import (
     _validate_max_errors,
     _validate_timeout,
 )
+from .breaker import KeyedBreaker
 from .checkpoint import _open_checkpoint
 from .limiter import Limiter, _as_limiter
 from .policies import RateLimit, Retry
@@ -61,6 +62,7 @@ from .result import (
     ItemResult,
     ParallelResult,
     RunStatus,
+    Skipped,
     _Failure,
     _item_result,
     _Outcome,
@@ -96,6 +98,7 @@ class SyncMapOptions(TypedDict, total=False):
     stop: StopToken | None
     drain: float | None
     interrupt: InterruptMode
+    breaker: KeyedBreaker | None
     sequential: bool | None
     worker_init: Callable[[], None] | None
     max_tasks_per_worker: int | None
@@ -115,6 +118,7 @@ class SyncStarmapOptions(TypedDict, total=False):
     item_key: Callable[[tuple[Any, ...]], str | int | bytes] | None
     drain: float | None
     interrupt: InterruptMode
+    breaker: KeyedBreaker | None
     sequential: bool | None
     worker_init: Callable[[], None] | None
     max_tasks_per_worker: int | None
@@ -143,6 +147,7 @@ def _execute_outcome(
     retry: Retry | None = None,
     limiter: Limiter | None = None,
     stop: StopToken | None = None,
+    breaker: KeyedBreaker | None = None,
 ) -> _Outcome:
     """Run one item to its final outcome, counting attempts and timing.
 
@@ -191,6 +196,10 @@ def _execute_outcome(
             value = fn(item)
         except Exception as exc:
             last_exc = exc
+            if breaker is not None and breaker._matches_refusal(exc):
+                # Breaker refusal classification always wins over Retry:
+                # never keep knocking on a refusing target.
+                break
             if retry is None or not retry._should_retry(exc):
                 if (
                     limiter is not None
@@ -466,6 +475,7 @@ def _build_task_fn(
     retry: Retry | None,
     limiter: Limiter | None,
     stop: StopToken | None = None,
+    breaker: KeyedBreaker | None = None,
 ) -> Callable[..., _Outcome]:
     """Compose the per-item callable: process-safe target, then execution.
 
@@ -506,6 +516,7 @@ def _build_task_fn(
         retry=retry,
         limiter=limiter if executor == "thread" else None,
         stop=stop if executor == "thread" else None,
+        breaker=breaker if executor == "thread" else None,
     )
 
 
@@ -529,6 +540,7 @@ def parallel_map[T, R](
     stop: StopToken | None = None,
     drain: float | None = None,
     interrupt: InterruptMode = "raise",
+    breaker: KeyedBreaker | None = None,
     sequential: bool = False,
     worker_init: Callable[[], None] | None = None,
     max_tasks_per_worker: int | None = None,
@@ -649,6 +661,11 @@ def parallel_map[T, R](
         # Debug mode ignores the pool entirely — a process-configured call
         # with a local worker_init must still be one flag away from inline.
         _validate_worker_options(executor, worker_init, max_tasks_per_worker)
+        if breaker is not None and executor != "thread":
+            raise ValueError(
+                f"breaker= is only supported with executor='thread' or "
+                f"sequential=True, got executor={executor!r}"
+            )
     if checkpoint_version is not None and checkpoint is None:
         raise ValueError("checkpoint_version requires checkpoint=")
     if checkpoint_key is not None and checkpoint is None:
@@ -670,6 +687,7 @@ def parallel_map[T, R](
                 checkpoint_version=checkpoint_version,
                 max_errors=max_errors,
                 stop=effective_stop,
+                breaker=breaker,
                 worker_init=worker_init,
             )
 
@@ -691,6 +709,7 @@ def parallel_map[T, R](
             max_errors=max_errors,
             stop=effective_stop,
             drain=drain,
+            breaker=breaker,
             worker_init=worker_init,
             max_tasks_per_worker=max_tasks_per_worker,
         )
@@ -715,6 +734,7 @@ def _collected_map(
     max_errors: int | None,
     stop: StopToken | None = None,
     drain: float | None = None,
+    breaker: KeyedBreaker | None = None,
     worker_init: Callable[[], None] | None = None,
     max_tasks_per_worker: int | None = None,
 ) -> ParallelResult[Any]:
@@ -730,7 +750,7 @@ def _collected_map(
     behavior benchmarked in the v0.6 plan.
     """
     bucket = _as_limiter(rate_limit)
-    task_fn = _build_task_fn(fn, executor, retry, bucket, stop)
+    task_fn = _build_task_fn(fn, executor, retry, bucket, stop, breaker)
     window = (
         window_size
         if window_size is not None
@@ -746,6 +766,7 @@ def _collected_map(
     meta: list[tuple[int, float]] = []
     keys: list[str | int | bytes | None] = []
     in_flight: dict[Future[_Outcome], int] = {}
+    breaker_probe: dict[int, tuple[str | int | bytes, bool]] = {}
     # (future, index, outcome, infrastructure_error). Thread workers enqueue
     # from inside the submitted callable, before their Future becomes done;
     # process/interpreter workers enqueue from the Future callback. That makes
@@ -881,6 +902,17 @@ def _collected_map(
                 results[idx] = _timeout_failure(timeout, idx)
                 halt.stop(RunStatus.TIMED_OUT)
                 return False
+            if breaker is not None:
+                bkey = breaker._extract_key(item)
+                allowed, is_probe = breaker._admit(bkey)
+                if not allowed:
+                    results[idx] = _Failure(Skipped(f"breaker:{bkey!s}", key=bkey))
+                    completions.put((None, idx, None, None))
+                    _drain_completions()
+                    if halt.stopped:
+                        return False
+                    continue
+                breaker_probe[idx] = (bkey, is_probe)
             if bucket is not None:
                 budget = (
                     max(0.0, deadline - time.monotonic())
@@ -889,6 +921,10 @@ def _collected_map(
                 )
                 stop_wait = stop._wait if stop is not None else None
                 if not bucket._wait_interruptible(timeout=budget, stop_wait=stop_wait):
+                    if breaker is not None and idx in breaker_probe:
+                        bkey_p, is_p = breaker_probe.pop(idx)
+                        if is_p:
+                            breaker._on_probe_aborted(bkey_p)
                     if stop is not None and stop.stopped:
                         results[idx] = _Failure(
                             Cancelled("cancelled while waiting for a rate-limit slot")
@@ -946,15 +982,25 @@ def _collected_map(
             meta[idx] = (outcome.attempts, outcome.duration)
         if error is not None:
             if stop is not None and stop.stopped and isinstance(error, Cancelled):
+                if breaker is not None and idx in breaker_probe:
+                    bkey_p, is_p = breaker_probe.pop(idx)
+                    if is_p:
+                        breaker._on_probe_aborted(bkey_p)
                 results[idx] = _Failure(error)
                 halt.stop(RunStatus.CANCELLED)
                 return
+            if breaker is not None and idx in breaker_probe:
+                bkey_p, is_p = breaker_probe.pop(idx)
+                breaker._on_exception(bkey_p, error, is_probe=is_p)
             results[idx] = _Failure(error)
             failures += 1
             if max_errors is not None and failures >= max_errors:
                 halt.stop(RunStatus.ABORTED)
         else:
             assert outcome is not None
+            if breaker is not None and idx in breaker_probe:
+                bkey_p, is_p = breaker_probe.pop(idx)
+                breaker._on_success(bkey_p, is_probe=is_p)
             results[idx] = outcome.value
             # Outside the except: a checkpoint write failure raises
             # CheckpointError instead of mislabeling a success as a failure.
@@ -976,7 +1022,7 @@ def _collected_map(
     # mid-fill (max_errors) and so progress stays timely while a rate
     # limiter stretches the fill over seconds. Without either, filling
     # is fast and the sweep is only an O(window) scan per admission.
-    sweep_mid_fill = max_errors is not None or bucket is not None
+    sweep_mid_fill = max_errors is not None or bucket is not None or breaker is not None
 
     # THE DRIVER LOOP — one lap:
     #
@@ -1091,6 +1137,12 @@ def _collected_map(
                     future.cancel()
 
         unresolved = list(in_flight.values()) + unstarted_indices
+        if breaker is not None:
+            for idx in unresolved:
+                if idx in breaker_probe:
+                    bkey_p, is_p = breaker_probe.pop(idx)
+                    if is_p:
+                        breaker._on_probe_aborted(bkey_p)
         if halt.timed_out:
             assert timeout is not None
             _mark_timeout_indices(results, unresolved, timeout)
@@ -1149,6 +1201,7 @@ def _sequential_collected_map(
     checkpoint_version: Any = None,
     max_errors: int | None,
     stop: StopToken | None = None,
+    breaker: KeyedBreaker | None = None,
     worker_init: Callable[[], None] | None,
 ) -> ParallelResult[Any]:
     """The debug engine: every item runs inline in the calling thread.
@@ -1160,7 +1213,7 @@ def _sequential_collected_map(
     engine. ``worker_init`` runs once, here, in the calling thread.
     """
     bucket = _as_limiter(rate_limit)
-    task_fn = _build_task_fn(fn, "thread", retry, bucket, stop)
+    task_fn = _build_task_fn(fn, "thread", retry, bucket, stop, breaker)
     total = _total_if_known(items)
     deadline = (time.monotonic() + timeout) if timeout is not None else None
     results: list[Any] = []
@@ -1219,6 +1272,25 @@ def _sequential_collected_map(
                 results[idx] = _timeout_failure(timeout, idx)
                 halt.stop(RunStatus.TIMED_OUT)
                 break
+            seq_bkey: str | int | bytes | None = None
+            seq_is_probe = False
+            if breaker is not None:
+                seq_bkey = breaker._extract_key(item)
+                allowed, seq_is_probe = breaker._admit(seq_bkey)
+                if not allowed:
+                    results[idx] = _Failure(
+                        Skipped(f"breaker:{seq_bkey!s}", key=seq_bkey)
+                    )
+                    completed += 1
+                    if on_result:
+                        on_result(
+                            _stored_item_result(
+                                idx, results[idx], 0, 0.0, key=keys[idx]
+                            )
+                        )
+                    if on_progress:
+                        on_progress(completed, _progress_total(total, results))
+                    continue
             if bucket is not None:
                 budget = (
                     max(0.0, deadline - time.monotonic())
@@ -1227,6 +1299,8 @@ def _sequential_collected_map(
                 )
                 stop_wait = stop._wait if stop is not None else None
                 if not bucket._wait_interruptible(timeout=budget, stop_wait=stop_wait):
+                    if breaker is not None and seq_is_probe and seq_bkey is not None:
+                        breaker._on_probe_aborted(seq_bkey)
                     if stop is not None and stop.stopped:
                         results[idx] = _Failure(
                             Cancelled("cancelled while waiting for a rate-limit slot")
@@ -1238,6 +1312,8 @@ def _sequential_collected_map(
                         halt.stop(RunStatus.TIMED_OUT)
                     break
             if stop is not None and stop.stopped:
+                if breaker is not None and seq_is_probe and seq_bkey is not None:
+                    breaker._on_probe_aborted(seq_bkey)
                 # The token flipped while this item paced or queued —
                 # running it now would be post-cancel work.
                 results[idx] = _Failure(Cancelled("cancelled by StopToken"))
@@ -1250,13 +1326,21 @@ def _sequential_collected_map(
                 and stop.stopped
                 and isinstance(outcome.error, Cancelled)
             ):
+                if breaker is not None and seq_is_probe and seq_bkey is not None:
+                    breaker._on_probe_aborted(seq_bkey)
                 results[idx] = _Failure(outcome.error)
                 halt.stop(RunStatus.CANCELLED)
                 break
             if outcome.error is not None:
+                if breaker is not None and seq_bkey is not None:
+                    breaker._on_exception(
+                        seq_bkey, outcome.error, is_probe=seq_is_probe
+                    )
                 results[idx] = _Failure(outcome.error)
                 failures += 1
             else:
+                if breaker is not None and seq_bkey is not None:
+                    breaker._on_success(seq_bkey, is_probe=seq_is_probe)
                 results[idx] = outcome.value
                 if store is not None:
                     store.put(idx, results[idx])
@@ -1359,6 +1443,7 @@ def parallel_starmap[R](
     item_key: Callable[[tuple[Any, ...]], str | int | bytes] | None = None,
     drain: float | None = None,
     interrupt: InterruptMode = "raise",
+    breaker: KeyedBreaker | None = None,
     sequential: bool = False,
     worker_init: Callable[[], None] | None = None,
     max_tasks_per_worker: int | None = None,
@@ -1399,6 +1484,7 @@ def parallel_starmap[R](
                 item_key=item_key,
                 drain=drain,
                 interrupt=interrupt,
+                breaker=breaker,
                 sequential=sequential,
                 worker_init=worker_init,
                 max_tasks_per_worker=max_tasks_per_worker,
@@ -1422,6 +1508,7 @@ def parallel_starmap[R](
         item_key=item_key,
         drain=drain,
         interrupt=interrupt,
+        breaker=breaker,
         sequential=sequential,
         worker_init=worker_init,
         max_tasks_per_worker=max_tasks_per_worker,

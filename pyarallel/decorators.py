@@ -47,6 +47,7 @@ from .aio import (
     async_parallel_map,
     async_parallel_starmap,
 )
+from .breaker import KeyedBreaker
 from .core import (
     ExecutorType,
     InterruptMode,
@@ -88,7 +89,7 @@ def _merge_opts(
 
 
 # Decorator defaults an engine surface doesn't accept (see _merge_opts).
-_STREAM_DROP = ("timeout", "on_result", "drain", "interrupt")
+_STREAM_DROP = ("timeout", "on_result", "drain", "interrupt", "breaker")
 _STARMAP_DROP = ("max_errors",)
 
 
@@ -151,6 +152,7 @@ class _ParallelFunc[**P, R]:
         timeout: float | None = None,
         drain: float | None = None,
         interrupt: InterruptMode = "raise",
+        breaker: KeyedBreaker | None = None,
         window_size: int | None = None,
         max_errors: int | None = None,
         on_progress: Callable[[int, int], None] | None = None,
@@ -170,6 +172,7 @@ class _ParallelFunc[**P, R]:
             "retry": retry,
             "timeout": timeout,
             "drain": drain,
+            "breaker": breaker,
             "window_size": window_size,
             "max_errors": max_errors,
             "on_progress": on_progress,
@@ -295,6 +298,7 @@ def parallel[R](
     timeout: float | None = None,
     drain: float | None = None,
     interrupt: InterruptMode = "raise",
+    breaker: KeyedBreaker | None = None,
     window_size: int | None = None,
     max_errors: int | None = None,
     on_progress: Callable[[int, int], None] | None = None,
@@ -311,6 +315,7 @@ def parallel(
     timeout: float | None = None,
     drain: float | None = None,
     interrupt: InterruptMode = "raise",
+    breaker: KeyedBreaker | None = None,
     window_size: int | None = None,
     max_errors: int | None = None,
     on_progress: Callable[[int, int], None] | None = None,
@@ -326,6 +331,7 @@ def parallel(
     timeout: float | None = None,
     drain: float | None = None,
     interrupt: InterruptMode = "raise",
+    breaker: KeyedBreaker | None = None,
     window_size: int | None = None,
     max_errors: int | None = None,
     on_progress: Callable[[int, int], None] | None = None,
@@ -365,6 +371,7 @@ def parallel(
         "timeout": timeout,
         "drain": drain,
         "interrupt": interrupt,
+        "breaker": breaker,
         "window_size": window_size,
         "max_errors": max_errors,
         "on_progress": on_progress,
@@ -437,6 +444,7 @@ class _AsyncParallelFunc[**P, R]:
         timeout: float | None = None,
         task_timeout: float | None = None,
         drain: float | None = None,
+        breaker: KeyedBreaker | None = None,
         window_size: int | None = None,
         max_errors: int | None = None,
         on_progress: Callable[[int, int], None] | None = None,
@@ -450,6 +458,7 @@ class _AsyncParallelFunc[**P, R]:
             "timeout": timeout,
             "task_timeout": task_timeout,
             "drain": drain,
+            "breaker": breaker,
             "window_size": window_size,
             "max_errors": max_errors,
             "on_progress": on_progress,
@@ -587,6 +596,7 @@ def async_parallel[R](
     timeout: float | None = None,
     task_timeout: float | None = None,
     drain: float | None = None,
+    breaker: KeyedBreaker | None = None,
     window_size: int | None = None,
     max_errors: int | None = None,
     on_progress: Callable[[int, int], None] | None = None,
@@ -602,6 +612,7 @@ def async_parallel(
     timeout: float | None = None,
     task_timeout: float | None = None,
     drain: float | None = None,
+    breaker: KeyedBreaker | None = None,
     window_size: int | None = None,
     max_errors: int | None = None,
     on_progress: Callable[[int, int], None] | None = None,
@@ -616,6 +627,7 @@ def async_parallel(
     timeout: float | None = None,
     task_timeout: float | None = None,
     drain: float | None = None,
+    breaker: KeyedBreaker | None = None,
     window_size: int | None = None,
     max_errors: int | None = None,
     on_progress: Callable[[int, int], None] | None = None,
@@ -640,6 +652,7 @@ def async_parallel(
         "timeout": timeout,
         "task_timeout": task_timeout,
         "drain": drain,
+        "breaker": breaker,
         "window_size": window_size,
         "max_errors": max_errors,
         "on_progress": on_progress,
