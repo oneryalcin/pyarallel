@@ -1,50 +1,104 @@
-# What Happens When Your 50,000-Item API Job Dies?
+# The Server Accepted 50 Calls. Only 48 Were Durable.
 
-*A public embedding pipeline, two injected failures, and the job-level runtime a thread pool does not provide.*
+*A controlled crash experiment, a public embedding loop, and the difference between remote acceptance and durable job progress.*
 
-You have 50,000 document chunks to embed.
+The job had 120 items. Eight Python workers were calling a local API.
+At 40%, I killed the process—not with an exception or a graceful shutdown,
+but with `SIGKILL`.
 
-Eight workers are sending batches to an API. The service returns `429 Retry-After: 30`. One worker sleeps; the others are still free to send requests. Hours later, after tens of thousands of successful embeddings, the process dies.
+The three counters disagreed:
 
-You run the command again.
+```text
+progress reported : 48
+server accepted   : 50
+checkpoint stored : 48
+```
 
-Does it continue from the last completed batch, or purchase the same work twice? Can the final result distinguish “everything finished” from “everything that happened to run succeeded”? When the server asks one request to back off, who tells the other seven workers?
+Now make a prediction. When the same command starts again, how many API calls
+will it send?
 
-None of those are questions for `ThreadPoolExecutor`. A thread pool runs functions. It does not own quotas, retry coordination, durable completion, or the meaning of a finished run.
+- **70**, because the server already accepted 50?
+- **72**, because only 48 have durable receipts?
+- **120**, because a restarted Python process remembers nothing?
 
-Yet somebody has to.
+The answer depends on who owns the job.
 
-## This workload shape is real
+In the plain `ThreadPoolExecutor` control, the restart sent all **120** calls.
+In the checkpointed run, it sent **72**. The 48 durable completions were
+skipped. The two calls accepted remotely but not yet committed locally were
+allowed to replay.
 
-At the revision examined for this case study, OpenAI’s open-source [Knowledge Retrieval starter](https://github.com/openai/openai-knowledge-retrieval) contains an embedding pipeline with exactly this shape. Its [`embed_texts_concurrent()` implementation](https://github.com/openai/openai-knowledge-retrieval/blob/f62c5dd49955d2bc793e0a55989863dca61f1ead/ingestion/pipeline.py#L113) does several sensible things:
+That last sentence matters. A local Python library cannot atomically commit a
+remote API side effect and a local SQLite row. Checkpointing does not create
+exactly-once delivery. It changes the failure from “repeat everything” to
+“repeat only work at the remote-success/local-commit boundary.”
 
-- divides texts into batches;
-- chooses a configurable worker count;
-- shares one API client;
-- submits batches through `ThreadPoolExecutor`;
-- retries failed batches with backoff;
-- reads `Retry-After` when available;
-- tracks progress as futures finish;
-- reconstructs the original order afterward.
+That is a much more useful—and more honest—contract.
 
-This is not bad code. It is competent application code growing a small execution runtime because the workload requires one.
+## Watch the assumption fail
 
-This is a case study, not an upstream dependency proposal: at the pinned revision, the starter supports [Python 3.10+](https://github.com/openai/openai-knowledge-retrieval/blob/f62c5dd49955d2bc793e0a55989863dca61f1ead/pyproject.toml#L7), while pyarallel requires [Python 3.12+](https://github.com/oneryalcin/pyarallel/blob/main/pyproject.toml#L6).
+The complete experiment is in
+[`examples/resilience_demo.py`](https://github.com/oneryalcin/pyarallel/blob/main/examples/resilience_demo.py):
 
-The orchestration is roughly this:
+```bash
+git clone https://github.com/oneryalcin/pyarallel
+cd pyarallel
+python -m pip install .
+python examples/resilience_demo.py
+```
+
+It uses a standard-library HTTP server and client. There are no credentials,
+paid calls, mocks, or hidden services. The server keeps the receipts outside
+either executor, and the script exits non-zero if a claim fails.
+
+One recorded run produced:
+
+```text
+ACT 1 — kill at 40%: plain thread pool vs durable receipts
+
+  control run 1 : SIGKILL after progress reported 48/120
+                  server had accepted 55 calls
+  control run 2 : restarted from zero; sent 120 calls
+                  repeated 55 accepted calls from run 1
+
+  pyarallel run 1: SIGKILL after progress reported 48/120
+                   server had accepted 50 calls
+                   checkpoint held 48 durable receipts
+  pyarallel run 2: sent 72 calls, not 120
+                   avoided replaying 48 checkpointed completions
+                   replayed 2 boundary calls
+```
+
+Exact boundary counts vary with scheduling. The invariant does not:
+checkpointed completions are skipped, while accepted-but-uncommitted work may
+replay. The demo sets `window_size=8`, so that ambiguous boundary is bounded
+rather than proportional to the entire input.
+
+## This workload shape exists in public code
+
+Why test this particular failure?
+
+At the pinned revision used for this case study, OpenAI's open-source
+[Knowledge Retrieval starter](https://github.com/openai/openai-knowledge-retrieval)
+contains an
+[`embed_texts_concurrent()`](https://github.com/openai/openai-knowledge-retrieval/blob/f62c5dd49955d2bc793e0a55989863dca61f1ead/ingestion/pipeline.py#L145-L209)
+implementation with the same job shape:
+
+- split text into embedding batches;
+- share an API client;
+- submit batches to `ThreadPoolExecutor`;
+- retry failures with backoff and `Retry-After`;
+- report progress as futures complete;
+- restore input order at the end.
+
+It is competent application code. It is also evidence that one API call often
+grows a small execution runtime around itself.
+
+The orchestration is roughly:
 
 ```python
 batches = make_batches(texts, batch_size)
 completed = []
-
-def embed_with_retry(batch):
-    for attempt in range(max_attempts):
-        try:
-            return call_embedding_api(batch)
-        except Exception as error:
-            if attempt + 1 == max_attempts:
-                raise
-            time.sleep(retry_delay(error, attempt))
 
 with ThreadPoolExecutor(max_workers=workers) as pool:
     futures = [pool.submit(embed_with_retry, batch) for batch in batches]
@@ -55,99 +109,72 @@ with ThreadPoolExecutor(max_workers=workers) as pool:
 embeddings = restore_input_order(completed)
 ```
 
-That abbreviated version already needs batching, retry state, sleeping, futures, completion tracking, and order restoration.
+If the process disappears, the in-memory `completed` list disappears with it.
+A progress message is an observation, not a durable receipt.
 
-Production pressure usually adds more: a rate limiter, a failure threshold, graceful termination, result bookkeeping, and some way to resume a job after the laptop, pod, or VM disappears.
+This is a failure-injection case study, not a claim that OpenAI's project
+suffered a production incident. The public implementation establishes that
+the workload is real; the local experiment introduces failures deliberately
+so the behavior can be measured.
 
-The code around the API call becomes larger than the API call.
+## The second assumption: “the SDK retries”
 
-## “But the SDK already retries”
-
-It does—and that distinction matters.
-
-The [OpenAI Python client retries connection failures, timeouts, 408, 409, 429, and 5xx responses by default](https://github.com/openai/openai-python#retries). It also understands server-directed retry delays. If all you need is “try this one request again,” use the SDK feature. Do not add another retry library merely to reproduce it.
-
-But a client owns a request, not the executor surrounding it.
-
-If worker 3 receives `Retry-After: 30`, the client can pause worker 3. It cannot close the admission gate used by workers 1, 2, and 4 through 8. It cannot record that batch 417 was durably completed. It cannot decide whether 10 failed batches should stop the next 10,000 from being submitted. It cannot tell the caller that a run was truncated rather than complete.
-
-Those are job-level policies. They require one owner above both the client and the pool.
-
-## Two failures worth injecting before production does
-
-I use two tests for this class of job.
-
-### Failure 1: the server pushes back
-
-Start eight workers against a local server with a hard request quota. Once the quota is exceeded, the server returns:
+A crash is only half the experiment. The fake API also enforces a request
+quota and returns:
 
 ```http
 HTTP/1.1 429 Too Many Requests
 Retry-After: 1
 ```
 
-Then measure requests at the server, not inside the client.
+A conventional worker-local retry loop honors that header correctly. But each
+worker owns only its request. While one sleeps, the others can independently
+cross the quota and discover the same 429.
 
-Per-request retry can make every item eventually succeed while the pool continues hitting the service during the requested quiet period. That is a locally successful result and a globally impolite client.
+The experiment compares that control with a shared admission gate:
 
-The desired invariant is stronger:
+```text
+ACT 2 — Retry-After: worker-local sleeps vs one shared pause
 
-> Once any worker receives a valid server delay, no newly admitted request crosses the shared gate until that delay expires.
+  worker-local retry: completed 80/80
+                      server returned 429 16 times
 
-### Failure 2: the machine disappears
+  shared pool pause : completed 80/80
+                      server returned 429 2 times
+                      server measured 1.01s of total silence
+```
 
-Kill the worker process with `SIGKILL` after the server has accepted roughly 40% of the batches. No cleanup callback, no graceful exception, no final checkpoint flush.
+Both versions eventually succeeded. Looking only at final results would call
+them equivalent. The server receipts show that they were not.
 
-Run the same command again and count calls at the server.
+Then the same workload runs below the known quota:
 
-The important number is not how quickly the rerun finishes. It is how many previously successful calls are purchased again. A durable checkpoint should never claim work that was not completed, and a rerun should replay at most the calls that were in flight at the kill instant—not every completed batch before them.
+```text
+ACT 3 — proactive client-side RateLimit: zero 429s
 
-These are failure-injection experiments, not claims that the referenced OpenAI project suffered a production incident. The public pipeline is the real workload; the failures are deliberately introduced so the contract can be observed instead of assumed.
+  items completed : 40/40
+  server said 429 : 0 times
+```
 
-## Give the job one owner
+The progression is deliberate:
 
-Here is the same embedding shape using [pyarallel](https://github.com/oneryalcin/pyarallel), a zero-dependency fan-out layer for rate-limited API jobs. Assume `texts` contains the loaded corpus; the linked production template covers signals and resource lifecycle end to end.
+1. worker-local retries recover after pressure;
+2. a shared pause coordinates the pool after pressure;
+3. a client-side rate limit prevents avoidable pressure.
+
+## Give the whole job one owner
+
+Here is the corresponding embedding shape with pyarallel. Assume `batches`
+contains stable batch objects and the API client is created once:
 
 ```python
-from dataclasses import dataclass
-import os
-
 import openai
 from pyarallel import Limiter, RateLimit, Retry, RunStatus, parallel_map
 
-MODEL = "text-embedding-3-small"
-BATCH_SIZE = 100
-DATASET_FINGERPRINT = "docs-2026-07-13-sha256-ab12cd34"
-
-# Let one layer own retries. The OpenAI client normally retries twice;
-# disable that here because pyarallel coordinates retry with the pool.
 client = openai.OpenAI(max_retries=0, timeout=30)
-
-
-@dataclass(frozen=True)
-class Batch:
-    offset: int
-    texts: list[str]
-
-
-def embed_batch(batch: Batch) -> list[list[float]]:
-    response = client.embeddings.create(model=MODEL, input=batch.texts)
-    return [row.embedding for row in response.data]
-
-
-batches = [
-    Batch(offset, texts[offset : offset + BATCH_SIZE])
-    for offset in range(0, len(texts), BATCH_SIZE)
-]
-
-# Use the request quota for your account and model; it is configuration,
-# not a universal OpenAI constant.
-requests_per_minute = int(os.environ["OPENAI_REQUESTS_PER_MINUTE"])
-limiter = Limiter(RateLimit(requests_per_minute, "minute", burst=8))
-
+limiter = Limiter(RateLimit(450, "minute", burst=8))
 retry = Retry.for_http(
     on=(openai.APIConnectionError, openai.APIStatusError),
-    statuses={408, 409, 429, *range(500, 600)},
     attempts=5,
 )
 
@@ -155,100 +182,99 @@ result = parallel_map(
     embed_batch,
     batches,
     workers=8,
+    window_size=8,
     rate_limit=limiter,
     retry=retry,
     checkpoint="embeddings.ckpt",
     checkpoint_key=lambda batch: batch.offset,
     checkpoint_version=(MODEL, BATCH_SIZE, DATASET_FINGERPRINT),
     max_errors=10,
-    on_progress=lambda done, total: print(f"embedded {done}/{total} batches"),
 )
 
 if result.status is not RunStatus.COMPLETED:
     raise RuntimeError(f"embedding run ended as {result.status.value}")
 
-# values() refuses to dress a truncated run up as a complete list.
 embeddings = [vector for batch in result.values() for vector in batch]
 ```
 
-The API call is still ordinary client code. The difference is that the policies around it now have one place to live.
+Let one layer own retries. The OpenAI client retries requests by default, so
+this example disables those retries and lets the job layer coordinate them
+with the shared limiter.
 
-### What each line buys
+Each policy answers a job-level question:
 
-- **One admission gate.** `Limiter(...)` owns the shared budget. Every initial call and retry passes through it. A valid `Retry-After` moves the limiter’s next-admission floor, so one throttled response slows the pool rather than only the unlucky worker.
-- **Durable receipts.** `checkpoint="embeddings.ckpt"` commits each completed batch to SQLite before progress is reported. After a hard kill, the next run loads completed batches and executes the remainder.
-- **Stable identity.** `checkpoint_key=lambda batch: batch.offset` identifies each batch. The checkpoint also fingerprints its payload, so changed text under the same offset is recomputed rather than silently reused.
-- **Semantic invalidation.** `checkpoint_version=(MODEL, BATCH_SIZE, DATASET_FINGERPRINT)` covers meaning that function inspection cannot see. Change the model, batch shape, or dataset and the old checkpoint fails closed.
-- **Bounded failure.** `max_errors=10` stops admission when the service is dead or credentials are broken. Damage is approximately the failure threshold plus already-admitted work—not the entire remaining dataset.
-- **Honest completion.** `RunStatus` separates `COMPLETED`, `TIMED_OUT`, `ABORTED`, and `CANCELLED`. Asking a truncated result for all values raises rather than returning a partial list with the shape of a complete one.
+- **`Limiter`** — may another request enter while the service is pushing back?
+- **`Retry`** — which failures are transient, and does `Retry-After` pause all
+  new admissions?
+- **`checkpoint`** — which results crossed the durable commit boundary?
+- **`checkpoint_key`** — is this the same logical item after inputs reorder?
+- **`checkpoint_version`** — did the model, prompt, or dataset meaning change?
+- **`max_errors`** — when does a broken service stop costing more attempts?
+- **`RunStatus`** — did the whole input complete, or did the run end early?
 
-## Run the failure injection yourself
+A thread pool answers none of those questions. It executes functions, which is
+exactly what it should do.
 
-The pyarallel repository carries the quota and crash experiments as one self-checking script:
+## The exact durability contract
 
-```bash
-git clone https://github.com/oneryalcin/pyarallel
-cd pyarallel
-python -m pip install .
-python examples/resilience_demo.py
-```
+For read-only or safely repeatable calls—embeddings, classification, fetching,
+scraping—the boundary replay normally costs time, quota, or money but does not
+corrupt the remote system.
 
-It uses a local standard-library HTTP server—no credentials and no paid API calls.
+For non-idempotent mutations—charging a card, rotating a credential, sending a
+message—checkpointing alone is not enough. A process can die after the remote
+mutation succeeds and before its receipt commits locally. Use a provider-side
+idempotency key or a transactional system designed for that operation.
 
-A fresh run produced this abridged output. Timings and the exact kill boundary vary:
+Pyarallel guarantees that it will not rerun rows already present in a valid
+checkpoint. It does not claim exactly-once execution across a remote service
+and local SQLite.
 
-```text
-ACT 1 — the server throttles; one 429 pauses the WHOLE pool
-  items completed : 80/80
-  429s drawn      : 1
-  server silence  : 1.0s
+## Where this applies—and where it does not
 
-ACT 2 — client-side RateLimit
-  items completed : 40/40
-  server said 429 : 0 times
+This pattern fits when:
 
-ACT 3 — SIGKILL, then rerun
-  run 1: killed at item 48; server had served 48 calls
-  run 2: server served only the remaining 72 calls
-         48 paid-for calls loaded from the checkpoint
-```
+- one function is applied to many independent inputs;
+- the work runs in one Python process on one machine;
+- the service has a request-based quota or sends useful backoff signals;
+- replaying a small in-flight boundary is safe;
+- the checkpoint lives on storage that survives the process restart.
 
-The decisive receipts come from outside the executor: the server measured the quiet period after `Retry-After`, and its request counter showed that completed calls were not repeated after restart. Only calls in flight at the kill boundary may replay—at most one per worker.
+Important limits:
 
-The script exits non-zero when a claim fails and runs in CI against the built wheel.
-
-## Centralizing infrastructure does not make it infallible
-
-Pyarallel once defined `.ok` as “every recorded item succeeded.” A timed-out generator could therefore report `.ok=True` even though unseen inputs were never admitted. Centralizing the job layer did not make it infallible; it made that contradiction visible enough to regression-test and fix once.
-
-## What this does not solve
-
-Pyarallel is deliberately single-machine and single-stage. If step B consumes step A across a cluster, use a workflow or distributed execution system such as Prefect or Ray.
-
-If you need a durable queue with independent workers, use Celery or another task queue. If you only need to call a function twenty times with no quota, retry, resume, or partial-failure contract, `ThreadPoolExecutor.map()` is already enough.
-
-There is another honest limitation in the embedding example: API providers may enforce several budgets at once—requests per minute, tokens per minute, and model-specific limits. The example’s `RateLimit` controls request admission; batching controls token volume indirectly. Pyarallel does not yet expose weighted composite quotas, so workloads requiring exact token-weighted admission still need provider-specific accounting.
+- An ephemeral Kubernetes pod or destroyed VM takes a local checkpoint with
+  it. Put the checkpoint on durable storage if the compute can disappear.
+- A `Limiter` coordinates calls inside one process, not across several pods or
+  machines.
+- Some providers enforce token-weighted and model-specific quotas in addition
+  to request quotas. Pyarallel does not currently provide weighted composite
+  admission.
+- Pyarallel requires Python 3.12+. The pinned OpenAI starter supports 3.10+,
+  so this is a case study rather than a drop-in upstream proposal.
+- DAGs, distributed workers, and durable task queues belong to Prefect,
+  Dagster, Ray, Celery, or similar systems.
 
 ## The real abstraction
 
-“Run this function concurrently” is the easy part.
+“Call this function eight times at once” is easy.
 
 The production job is:
 
-- admit work without overrunning a shared service;
-- coordinate retries with that admission gate;
-- stop wasting calls when failure becomes systemic;
-- preserve completed expensive work across process death;
-- and report whether the whole input was actually processed.
+- coordinate every worker against one service budget;
+- let server backoff close the shared admission gate;
+- bound the damage when failures become systemic;
+- preserve durable completions across process death;
+- expose the ambiguous in-flight boundary honestly;
+- report whether the complete input actually ran.
 
-You can build that runtime around every API loop. Many good projects do.
-
-Or it can be a named, separately tested layer.
-
-One function. Many inputs. One service pushing back.
+The server accepted 50 calls. The checkpoint contained 48. That discrepancy
+is not an edge case to hide—it is the boundary a reliable API job must own.
 
 ```bash
 pip install pyarallel
+python examples/resilience_demo.py
 ```
 
-Further reading: [demo instructions](#run-the-failure-injection-yourself) · [documentation](https://oneryalcin.github.io/pyarallel/) · [comparison and non-goals](https://oneryalcin.github.io/pyarallel/getting-started/comparison/) · [production API-job template](https://github.com/oneryalcin/pyarallel/blob/main/examples/07_production_api_job.py)
+Further reading: [documentation](https://oneryalcin.github.io/pyarallel/) ·
+[comparison and non-goals](https://oneryalcin.github.io/pyarallel/getting-started/comparison/) ·
+[production API-job template](https://github.com/oneryalcin/pyarallel/blob/main/examples/07_production_api_job.py)

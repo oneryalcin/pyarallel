@@ -33,7 +33,7 @@ fan-out jobs**.
   `window_size`, lazy input, no batch barriers, source never drained
   after a stop
 - `RateLimit` (token bucket with `burst`) + shareable `Limiter` (one
-  budget across calls, functions, sync and async)
+  in-process budget across calls, functions, sync and async)
 - `Retry` with backoff, jitter, `on`/`retry_if` filtering, and
   `wait_from` server-driven waits that pause the shared limiter;
   `Retry.for_http()` prewires the 429/`Retry-After` dance (both header
@@ -188,9 +188,10 @@ Criteria, not features. No headline feature ships in 1.0.
 - Release artifacts and docs generated from the same tag; API/typing
   snapshots enforced in CI.
 - The comparison page, cookbook, and one good write-up are published.
-  [What Happens When Your 50,000-Item API Job Dies?](https://oneryalcin.hashnode.dev/what-happens-when-your-50-000-item-api-job-dies)
-  demonstrates the server-driven-backoff and crash/resume case against a
-  real public workload. The publication criterion is complete.
+  [The Server Accepted 50 Calls. Only 48 Were Durable.](https://oneryalcin.hashnode.dev/what-happens-when-your-50-000-item-api-job-dies)
+  demonstrates server-driven backoff and crash/resume with a controlled
+  experiment modeled on a real public workload. The publication criterion
+  is complete.
 
 ## Post-1.0 candidates
 
@@ -222,8 +223,8 @@ speculation.
 
 Recipes (Cookbook) and the comparison page shipped with 0.7. The required
 write-up is now published:
-[What Happens When Your 50,000-Item API Job Dies?](https://oneryalcin.hashnode.dev/what-happens-when-your-50-000-item-api-job-dies),
-a concrete server-driven-backoff and crash/resume case study. The 1.0
+[The Server Accepted 50 Calls. Only 48 Were Durable.](https://oneryalcin.hashnode.dev/what-happens-when-your-50-000-item-api-job-dies),
+a controlled server-driven-backoff and crash/resume case study. The 1.0
 distribution criterion is complete; further promotion is ongoing product
 work, not a release blocker.
 

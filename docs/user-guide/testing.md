@@ -191,7 +191,7 @@ lower-bounded (`>=`) under higher concurrency.
 
 ## Checkpoint tests: count the calls
 
-The checkpoint contract is "a rerun never re-spends completed work."
+The checkpoint contract is "a rerun skips every committed checkpoint row."
 Assert exactly that, with a call counter and `tmp_path`:
 
 ```python
@@ -222,6 +222,11 @@ def test_version_bump_invalidates_old_rows(tmp_path):
     with pytest.raises(CheckpointError):
         parallel_map(str, range(5), checkpoint=ckpt, checkpoint_version="v2", sequential=True)
 ```
+
+That unit test covers committed rows. In a hard-kill integration test, a
+remote call may succeed before its local checkpoint write; such boundary work
+can replay. Count at the fake server, and require remote idempotency when a
+repeated mutation would be unsafe.
 
 ## When you do test real concurrency
 

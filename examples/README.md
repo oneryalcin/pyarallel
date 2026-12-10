@@ -86,11 +86,13 @@ python examples/07_production_api_job.py
 
 ### resilience_demo.py
 
-The headline claims, proven on your laptop in ~10 seconds: a real 429 with
-`Retry-After` pauses the *whole* pool (the server measures the silence), a
-client-side `RateLimit` prevents throttling entirely, and a checkpointed run
-that gets SIGKILLED mid-flight resumes without repeating paid-for calls.
-Self-asserting; runs in CI against the built wheel.
+The headline claims, tested against controls on your laptop in ~10 seconds:
+a plain thread-pool restart repeats every accepted call, while a checkpointed
+run skips durable completions after a real SIGKILL (and shows the small
+accepted-but-uncommitted boundary that may replay). It also compares
+worker-local 429 retries with a shared `Retry-After` pause, then prevents
+throttling with a proactive `RateLimit`. Self-asserting; runs in CI against
+the built wheel.
 
 ```bash
 python examples/resilience_demo.py

@@ -12,7 +12,8 @@ Works with OpenAI, Cohere, HuggingFace Inference API, or any HTTP endpoint.
 import openai
 from pyarallel import parallel_map, Limiter, RateLimit, Retry
 
-client = openai.OpenAI()
+# Let pyarallel own retries so backoff can coordinate with the shared limiter.
+client = openai.OpenAI(max_retries=0)
 
 def embed(text):
     response = client.embeddings.create(
@@ -37,7 +38,7 @@ result = parallel_map(
         on=(openai.RateLimitError, openai.APIConnectionError),
     ),
     window_size=100,                         # in-flight window (default 2 x workers)
-    checkpoint="embeddings.ckpt",           # crash at item 40k? rerun resumes
+    checkpoint="embeddings.ckpt",           # rerun skips committed rows
 )
 
 embeddings = result.values()  # list of vectors, same order as texts
@@ -54,10 +55,11 @@ What each piece buys you:
   pauses the shared limiter, so one throttled task slows the whole pool
   instead of every worker discovering the limit separately.
   `APIConnectionError` carries no status; the type filter decides for it.
-- **`checkpoint=`** — every completed embedding is persisted (SQLite).
-  If the run dies at item 40,000, rerunning the same line executes only
-  the remainder. Delete the file when inputs or model change semantics
-  beyond what the built-in guards catch.
+- **`checkpoint=`** — every result committed to SQLite is skipped on rerun.
+  A call accepted remotely but not yet committed locally may replay after a
+  hard kill; embedding is safely repeatable, though it may consume quota.
+  Delete the file when inputs or model change semantics beyond what the
+  built-in guards catch, and use durable storage if the machine can disappear.
 
 Async version with `httpx` for higher throughput:
 

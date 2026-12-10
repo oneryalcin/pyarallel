@@ -56,6 +56,16 @@
   with `Limiter.rate` and `Retry(throttle_if=...)` (prewired on
   `Retry.for_http()` for 429/503 without cutting on connection errors or
   500/502 retries) (#53).
+- Demo: the resilience experiment now includes plain thread-pool controls for
+  both crash/restart and worker-local `Retry-After`, with the fake server
+  counting repeated accepted calls. It explicitly exposes the
+  remote-success/local-checkpoint boundary instead of implying exactly-once
+  execution.
+- Docs: checkpoint claims now distinguish durable rows from in-flight boundary
+  work, document the in-process limiter and durable-storage boundaries, and
+  require remote idempotency for unsafe mutations such as secrets rotation.
+- Article: the launch case study now opens with the server-receipt puzzle and
+  alternates the controlled experiment with its explanation.
 
 ## 0.11.0 — 2026-07-14 — observable, resumable production jobs
 
@@ -156,14 +166,13 @@
 ## 0.9.0 — 2026-07-10 — the real-job release
 
 - New: **the resilience demo** (`examples/resilience_demo.py`) — every
-  headline claim proven locally in ~10s with zero credentials and zero
+  headline claim tested locally in ~10s with zero credentials and zero
   extra dependencies (stdlib fake API + stdlib client): a full-speed
-  pool draws a 429 and ONE `Retry-After` pauses the whole pool (gap
-  measured server-side, ~1 wasted call instead of a per-worker storm);
-  a client-side `RateLimit` prevents throttling entirely; a
-  checkpointed run is SIGKILLed mid-flight and the rerun resumes from
-  SQLite without repeating paid-for calls (server request counter as
-  the receipt). Self-asserting — exits non-zero if any claim fails.
+  pool draws a 429 and one `Retry-After` pauses the shared admission
+  gate; a client-side `RateLimit` prevents throttling entirely; and a
+  checkpointed run is SIGKILLed mid-flight before rerunning from SQLite.
+  Durable rows are skipped; calls at the remote-success/local-commit
+  boundary may replay. Self-asserting — exits non-zero if a claim fails.
 - New: **cooperative stop** — `stop=StopToken()` on the collected map
   APIs (`parallel_map` / `async_parallel_map` / decorator `.map()`;
   starmap keeps its smaller surface, streaming needs no token).
@@ -314,8 +323,9 @@ review trail: `docs/development/plans/v0.8-honest-contract.md`.
   recipe per page (each independently searchable/linkable), with four new
   recipes for workloads where repeating work is expensive or the rate
   budget is shared: bulk GitHub repo changes across an org, Docker
-  registry tag cleanup, secrets rotation (identity-keyed resume so a
-  crash never double-rotates), and batch NCBI/Entrez fetches. The old
+  registry tag cleanup, secrets rotation (identity-keyed resume; later
+  documentation makes the remote-idempotency requirement explicit), and
+  batch NCBI/Entrez fetches. The old
   `user-guide/real-world-patterns/` URL redirects to the cookbook.
 - Docs: publish `llms.txt` so AI assistants can ingest and cite the docs.
 

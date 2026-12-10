@@ -29,15 +29,17 @@ save_all(result.values())
 
 When one task receives `429 Retry-After`, the shared limiter pauses the
 pool instead of letting every worker rediscover the quota. If the process
-dies, rerunning the same job loads completed items from the checkpoint
-instead of paying for them twice.
+dies, rerunning the same job loads durably completed items from the
+checkpoint. Calls accepted remotely but not yet committed locally may replay.
 
 ## See the claims fail or pass
 
 The repository includes a self-checking resilience demo. It starts a local
-fake API, proves that one 429 pauses the whole pool, kills a checkpointed
-child process with `SIGKILL`, and verifies that the next run performs only
-the remaining work:
+fake API, compares worker-local 429 retries with a coordinated pool pause,
+and kills both a plain thread-pool control and a checkpointed child process.
+The server verifies that the control repeats every accepted call while the
+checkpointed run skips durable completions; accepted-but-uncommitted boundary
+calls may honestly replay:
 
 ```bash
 python examples/resilience_demo.py

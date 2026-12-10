@@ -109,13 +109,13 @@ async with httpx.AsyncClient(timeout=10) as client:
 **Respect the service**
 
 - **Rate limiting** — token bucket with burst, per-second/minute/hour: `rate_limit=RateLimit(100, "minute", burst=20)`
-- **Shared quota** — one `Limiter` instance across calls and functions when the budget belongs to an API key: `rate_limit=Limiter(RateLimit(100, "minute"))`
+- **Shared quota** — one `Limiter` instance across calls and functions in the same process when the budget belongs to an API key: `rate_limit=Limiter(RateLimit(100, "minute"))`
 - **Retry with backoff** — per-item, exponential, jitter, exception filtering: `retry=Retry(attempts=3, on=(ConnectionError,))`
 - **Server-driven backoff** — `retry=Retry.for_http(on=(httpx.HTTPStatusError,))`: 429/503 + `Retry-After` (numeric *and* HTTP-date form) prewired, no client import; the wait also pauses the shared limiter so one throttled task slows the whole pool. Custom policies via `retry_if=`/`wait_from=`
 
 **Finish expensive jobs**
 
-- **Checkpoint/resume** — `checkpoint="run.ckpt"`: a crash at item 40,000 resumes instead of restarting from zero; `checkpoint_key=lambda u: u.id` keys rows by identity so evolving inputs keep completed work
+- **Checkpoint/resume** — `checkpoint="run.ckpt"`: a crash after 40,000 durable rows skips those rows on restart; accepted-but-uncommitted boundary calls may replay; `checkpoint_key=lambda u: u.id` keys rows by identity so evolving inputs keep completed work
 - **Early abort** — `max_errors=10`: a dead API costs tens of calls, not thousands; unrun items are marked `Aborted`, partial results returned
 - **Cooperative stop** — `stop=StopToken()`: SIGTERM/notebook-stop lands the plane — admission ceases, checkpoint rows kept, `RunStatus.CANCELLED` reported
 
@@ -225,13 +225,14 @@ credentials, no dependencies, one file:
 python examples/resilience_demo.py
 ```
 
-A fake quota-enforcing API comes up on localhost; a full-speed pool
-draws a 429 and you watch **one** `Retry-After` pause the whole pool
-(the server measures the gap); the same job with a client-side
-`RateLimit` never gets throttled at all; then a checkpointed run is
-**SIGKILLed mid-flight** and rerun — it resumes from SQLite, and the
-server's request counter proves the paid-for calls were not repeated.
-The demo asserts its own claims and exits non-zero if any fail.
+A fake quota-enforcing API comes up on localhost. First, a plain
+thread-pool control and a checkpointed pyarallel job are both
+**SIGKILLed at 40%**: the control restarts every item, while pyarallel
+skips every durable completion. The server also exposes the honest
+boundary—calls accepted remotely but not yet committed locally may replay.
+Then worker-local `Retry-After` sleeps are compared with a shared pool pause,
+and a client-side `RateLimit` prevents throttling entirely. The demo asserts
+its claims and exits non-zero if any fail.
 
 ## Documentation
 
