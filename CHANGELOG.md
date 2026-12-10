@@ -7,6 +7,17 @@
   SQLite's `unixepoch('subsec')` clock, `0o600` file permissions, fail-closed)
   for sharing one `Limiter` quota and `Retry-After` pauses across processes
   (`Limiter(..., backend=..., key=...)`) (#60).
+- New: opt-in bounded `drain=` on `parallel_map`, `parallel_starmap`,
+  `async_parallel_map`, `async_parallel_starmap`, and `@parallel` /
+  `@async_parallel` (#55). When a run stops (`StopToken`, `max_errors`, or
+  `timeout=`), queued items cancel immediately while already-running items get
+  up to `drain` seconds to finish so their real outcomes land in the result and
+  checkpoint instead of being lost and re-run on resume.
+- New: `interrupt="stop"` on sync `parallel_map`, `parallel_starmap`, and
+  `@parallel` (#56). Installs a scoped `SIGINT` handler on the main thread so
+  the first Ctrl-C stops the run cooperatively (returning `RunStatus.CANCELLED`
+  and honoring `drain=`), while a second Ctrl-C raises `KeyboardInterrupt`
+  immediately.
 - New: opt-in adaptive (AIMD) rate limiting on `Limiter(..., adaptive=True)`
   with `Limiter.rate` and `Retry(throttle_if=...)` (prewired on
   `Retry.for_http()` for 429/503 without cutting on connection errors or
