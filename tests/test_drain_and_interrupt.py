@@ -373,7 +373,10 @@ class TestInterruptStop:
         assert _succeeded(r) == job.calls
 
     def test_second_ctrl_c_raises_at_once(self, job):
-        job.in_background(_ctrl_c, lambda: time.sleep(0.1), _ctrl_c)
+        # Gap must exceed the driver's 0.1 s completion-wait slice so the main
+        # thread processes the first SIGINT before the second arrives; POSIX
+        # coalesces two pending SIGINTs that land before the handler runs.
+        job.in_background(_ctrl_c, lambda: time.sleep(0.25), _ctrl_c)
 
         start = time.monotonic()
         with pytest.raises(KeyboardInterrupt):
