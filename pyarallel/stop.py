@@ -25,9 +25,12 @@ class StopToken:
     Pass the same token to one or more ``parallel_map`` /
     ``async_parallel_map`` calls via ``stop=``; call ``.stop()`` to
     cancel them. Thread-safe and idempotent — safe to call from signal
-    handlers and watchdog threads. A stopped token stays stopped: every
-    subsequent run given it cancels immediately (use a fresh token per
-    campaign).
+    handlers and watchdog threads. Every early stop on a run holding
+    this token (``stop_on``, ``max_errors``, ``timeout``,
+    ``interrupt="stop"``, or ``current_run().stop()``) also flips the
+    token so in-flight work sees one unified stop state. A stopped token
+    stays stopped: every subsequent run given it cancels immediately
+    (use a fresh token per campaign).
 
     Example::
 

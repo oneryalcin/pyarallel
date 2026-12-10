@@ -457,3 +457,171 @@ class TestUnifiedStopState:
             assert t4.stopped is True
 
         asyncio.run(_run())
+
+
+class TestColdReviewRegressions:
+    """Regressions from cold adversarial review of PR #74."""
+
+    @pytest.mark.parametrize("ordered", [False, True])
+    def test_parallel_iter_never_drops_fatal_item_under_concurrency(
+        self, ordered: bool
+    ) -> None:
+        gate = threading.Event()
+
+        def work(x: int) -> int:
+            if x == 1:
+                gate.set()
+                raise _AuthError(401)
+            if x == 0:
+                gate.wait(timeout=1.0)
+            return x
+
+        items = list(
+            parallel_iter(
+                work,
+                range(20),
+                workers=2,
+                window_size=2,
+                ordered=ordered,
+                stop_on=(_AuthError,),
+            )
+        )
+        assert any(isinstance(r.error, _AuthError) for r in items)
+
+    @pytest.mark.parametrize("ordered", [False, True])
+    def test_async_parallel_iter_never_drops_fatal_item_under_concurrency(
+        self, ordered: bool
+    ) -> None:
+        async def _run() -> list[Any]:
+            gate = asyncio.Event()
+
+            async def work(x: int) -> int:
+                if x == 1:
+                    gate.set()
+                    raise _AuthError(401)
+                if x == 0:
+                    await gate.wait()
+                return x
+
+            return [
+                r
+                async for r in async_parallel_iter(
+                    work,
+                    range(20),
+                    concurrency=2,
+                    window_size=2,
+                    ordered=ordered,
+                    stop_on=(_AuthError,),
+                )
+            ]
+
+        items = asyncio.run(_run())
+        assert any(isinstance(r.error, _AuthError) for r in items)
+
+    @pytest.mark.parametrize("sequential", [False, True])
+    def test_on_result_and_on_progress_receive_fatal_item_without_leaking_context(
+        self, sequential: bool
+    ) -> None:
+        seen_results: list[Any] = []
+        seen_progress: list[tuple[int, int]] = []
+        leaks: list[str] = []
+
+        def src() -> Any:
+            for i in range(5):
+                if current_run() is not None:
+                    leaks.append("source")
+                yield i
+
+        def key_fn(x: int) -> str:
+            if current_run() is not None:
+                leaks.append("item_key")
+            return f"k-{x}"
+
+        def on_res(ir: Any) -> None:
+            if current_run() is not None:
+                leaks.append("on_result")
+            seen_results.append(ir)
+
+        def on_prog(done: int, total: int) -> None:
+            if current_run() is not None:
+                leaks.append("on_progress")
+            seen_progress.append((done, total))
+
+        def work(x: int) -> int:
+            assert current_run() is not None
+            if x == 0:
+                raise _AuthError(401)
+            return x
+
+        res = parallel_map(
+            work,
+            src(),
+            workers=1,
+            window_size=1,
+            item_key=key_fn,
+            on_result=on_res,
+            on_progress=on_prog,
+            stop_on=(_AuthError,),
+            sequential=sequential,
+        )
+        assert res.status is RunStatus.ABORTED
+        assert leaks == []
+        assert any(isinstance(r.error, _AuthError) for r in seen_results)
+        assert len(seen_progress) >= 1
+
+    def test_starmap_process_sequential_allows_lambda_stop_on(self) -> None:
+        res = parallel_starmap(
+            lambda a, b: a + b,
+            [(1, 2), (3, 4)],
+            executor="process",
+            stop_on=lambda e: isinstance(e, _AuthError),
+            sequential=True,
+        )
+        assert res.values() == [3, 7]
+
+    @pytest.mark.parametrize("sequential", [True, False])
+    def test_raising_stop_on_predicate_is_consistent_across_engines(
+        self, sequential: bool
+    ) -> None:
+        def bad_pred(exc: Exception) -> bool:
+            raise KeyError("bad predicate")
+
+        def boom(x: int) -> int:
+            raise ValueError("orig")
+
+        res = parallel_map(boom, [1], stop_on=bad_pred, sequential=sequential)
+        assert res.status is RunStatus.COMPLETED
+        assert isinstance(res.failures()[0][1], KeyError)
+
+        async def _async() -> Any:
+            async def aboom(x: int) -> int:
+                raise ValueError("orig")
+
+            return await async_parallel_map(aboom, [1], stop_on=bad_pred)
+
+        ares = asyncio.run(_async())
+        assert ares.status is RunStatus.COMPLETED
+        assert isinstance(ares.failures()[0][1], KeyError)
+
+    def test_nested_parallel_map_isolates_current_run(self) -> None:
+        outer_lim = Limiter(RateLimit(100))
+        inner_lim = Limiter(RateLimit(200))
+
+        def inner(x: int) -> int:
+            ctx = current_run()
+            assert ctx is not None and ctx.limiter is inner_lim
+            return x * 2
+
+        def outer(x: int) -> list[int]:
+            ctx_before = current_run()
+            assert ctx_before is not None and ctx_before.limiter is outer_lim
+            vals = parallel_map(
+                inner, [x, x + 1], rate_limit=inner_lim, sequential=True
+            )
+            ctx_after = current_run()
+            assert ctx_after is ctx_before
+            return vals.values()
+
+        res = parallel_map(outer, [1, 10], rate_limit=outer_lim, sequential=True)
+        assert res.values() == [[2, 4], [20, 22]]
+        assert current_run() is None

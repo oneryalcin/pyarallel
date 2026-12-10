@@ -193,6 +193,14 @@ def _validate_async_clock(
             )
 
 
+def _async_stop_outcome_error(halt: _RunStop | None, msg: str) -> Exception:
+    if halt is not None and halt.aborted:
+        return Aborted(msg)
+    if halt is not None and halt.timed_out:
+        return TimeoutError(msg)
+    return Cancelled(msg)
+
+
 async def _async_execute_outcome(
     fn: Callable[..., Any],
     item: Any,
@@ -204,6 +212,8 @@ async def _async_execute_outcome(
     deadline: float | None = None,
     stop_on: StopOn | None = None,
     halt: _RunStop | None = None,
+    stop: StopToken | None = None,
+    stop_event: asyncio.Event | None = None,
 ) -> _Outcome:
     """Run one async item to its final outcome, counting attempts and timing.
 
@@ -234,16 +244,68 @@ async def _async_execute_outcome(
     )
     now_fn = time.perf_counter if eff_clock is _SYSTEM_CLOCK else eff_clock.now
     start = now_fn()
+    if stop is not None and stop.stopped:
+        return _Outcome(
+            None,
+            _async_stop_outcome_error(halt, "stopped before start"),
+            0,
+            0.0,
+            stopped=True,
+        )
     for attempt in range(attempts):
-        made = attempt + 1
-        sent_at: float | None = None
-        try:
-            if attempt > 0 and limiter is not None:
+        if attempt > 0:
+            if stop is not None and stop.stopped:
+                return _Outcome(
+                    None,
+                    _async_stop_outcome_error(halt, "stopped before retry"),
+                    made,
+                    now_fn() - start,
+                    stopped=True,
+                )
+            if limiter is not None:
                 if deadline is not None and eff_clock is not _SYSTEM_CLOCK:
                     if not await limiter._wait_async_deadline(deadline):
                         raise _VirtualTimeout
+                elif stop_event is not None and eff_clock is _SYSTEM_CLOCK:
+                    wait_task = asyncio.create_task(limiter.wait_async())
+                    stop_wait = asyncio.create_task(stop_event.wait())
+                    try:
+                        done, _ = await asyncio.wait(
+                            {wait_task, stop_wait},
+                            return_when=asyncio.FIRST_COMPLETED,
+                        )
+                        if wait_task not in done:
+                            return _Outcome(
+                                None,
+                                _async_stop_outcome_error(
+                                    halt, "stopped while waiting to retry"
+                                ),
+                                made,
+                                now_fn() - start,
+                                stopped=True,
+                            )
+                        wait_task.result()
+                    finally:
+                        for t in (wait_task, stop_wait):
+                            if not t.done():
+                                t.cancel()
+                                with contextlib.suppress(asyncio.CancelledError):
+                                    await t
                 else:
                     await limiter.wait_async()
+                if stop is not None and stop.stopped:
+                    return _Outcome(
+                        None,
+                        _async_stop_outcome_error(
+                            halt, "stopped while waiting to retry"
+                        ),
+                        made,
+                        now_fn() - start,
+                        stopped=True,
+                    )
+        made = attempt + 1
+        sent_at: float | None = None
+        try:
             if limiter is not None:
                 sent_at = limiter._clock.now()
             if task_timeout is not None:
@@ -252,7 +314,11 @@ async def _async_execute_outcome(
                 value = await fn(item)
         except Exception as exc:
             last_exc = exc
-            if _matches_stop_on(stop_on, exc):
+            try:
+                is_fatal = _matches_stop_on(stop_on, exc)
+            except Exception as pred_exc:
+                return _Outcome(None, pred_exc, made, now_fn() - start)
+            if is_fatal:
                 last_fatal = True
                 if halt is not None:
                     halt.stop(RunStatus.ABORTED, error=exc)
@@ -281,13 +347,48 @@ async def _async_execute_outcome(
                     server_wait if server_wait is not None else retry._delay(attempt)
                 )
                 if delay > 0:
+                    if stop is not None and stop.stopped:
+                        return _Outcome(
+                            None,
+                            _async_stop_outcome_error(
+                                halt, "stopped during retry backoff"
+                            ),
+                            made,
+                            now_fn() - start,
+                            stopped=True,
+                        )
                     if (
                         deadline is not None
                         and eff_clock is not _SYSTEM_CLOCK
                         and eff_clock.now() + delay > deadline
                     ):
                         raise _VirtualTimeout from None
-                    await eff_clock.asleep(delay)
+                    if stop_event is not None and eff_clock is _SYSTEM_CLOCK:
+                        sleep_task = asyncio.create_task(eff_clock.asleep(delay))
+                        stop_wait = asyncio.create_task(stop_event.wait())
+                        try:
+                            done, _ = await asyncio.wait(
+                                {sleep_task, stop_wait},
+                                return_when=asyncio.FIRST_COMPLETED,
+                            )
+                            if sleep_task not in done:
+                                return _Outcome(
+                                    None,
+                                    _async_stop_outcome_error(
+                                        halt, "stopped during retry backoff"
+                                    ),
+                                    made,
+                                    now_fn() - start,
+                                    stopped=True,
+                                )
+                        finally:
+                            for t in (sleep_task, stop_wait):
+                                if not t.done():
+                                    t.cancel()
+                                    with contextlib.suppress(asyncio.CancelledError):
+                                        await t
+                    else:
+                        await eff_clock.asleep(delay)
         else:
             if limiter is not None:
                 limiter._on_success()
@@ -561,6 +662,8 @@ async def _async_collected_map(
                         deadline=virtual_deadline,
                         stop_on=stop_on,
                         halt=halt,
+                        stop=run_stop,
+                        stop_event=stop_event,
                     )
                 except _VirtualTimeout:
                     halt.stop(RunStatus.TIMED_OUT)
@@ -649,6 +752,14 @@ async def _async_collected_map(
                 results[idx] = _Failure(error)
                 failures += 1
                 halt.stop(RunStatus.ABORTED, error=error)
+            elif outcome is not None and outcome.stopped:
+                if breaker is not None and idx in breaker_probe:
+                    bkey_p, is_p = breaker_probe.pop(idx)
+                    if is_p:
+                        breaker._on_probe_aborted(bkey_p)
+                results[idx] = _Failure(error)
+                halt.stop(RunStatus.CANCELLED)
+                return
             else:
                 if breaker is not None and idx in breaker_probe:
                     bkey_p, is_p = breaker_probe.pop(idx)
@@ -751,16 +862,21 @@ async def _async_collected_map(
             # Key evaluation and checkpoint lookup are admission work. A stop
             # that lands during either must prevent the live task from starting.
             if run_stop.stopped:
-                abort_reason = (
-                    f"aborted by stop_on ({type(halt.error).__name__})"
-                    if halt.error is not None
-                    else f"aborted after {failures} failures (max_errors={max_errors})"
-                )
-                results[idx] = _Failure(
-                    Aborted(abort_reason)
-                    if halt.aborted
-                    else Cancelled("cancelled by StopToken")
-                )
+                if halt.timed_out:
+                    assert timeout is not None
+                    results[idx] = _timeout_failure(timeout, idx)
+                elif halt.aborted:
+                    abort_reason = (
+                        f"aborted by stop_on ({type(halt.error).__name__})"
+                        if halt.error is not None
+                        else (
+                            f"aborted after {failures} failures "
+                            f"(max_errors={max_errors})"
+                        )
+                    )
+                    results[idx] = _Failure(Aborted(abort_reason))
+                else:
+                    results[idx] = _Failure(Cancelled("cancelled by StopToken"))
                 halt.stop(RunStatus.CANCELLED)
                 return False
             if deadline is not None and eff_clock.now() >= deadline:
@@ -1093,6 +1209,7 @@ async def async_parallel_iter[T, R](
                     clock=clock,
                     stop_on=stop_on,
                     halt=halt,
+                    stop=run_stop,
                 )
         finally:
             _CURRENT_RUN.reset(ctx_token)
@@ -1160,10 +1277,12 @@ async def async_parallel_iter[T, R](
         _maybe_start_pull()
 
     fatal_indices: set[int] = set()
+    fatal_yielded = False
 
     def _yield_ends_stream(item_result: ItemResult[R]) -> bool:
-        nonlocal yielded_failures
+        nonlocal yielded_failures, fatal_yielded
         if item_result.index in fatal_indices:
+            fatal_yielded = True
             return True
         if item_result.ok or max_errors is None:
             return False
@@ -1191,6 +1310,8 @@ async def async_parallel_iter[T, R](
                 result: ItemResult[R]
                 try:
                     outcome = task.result()
+                    if outcome.stopped and not outcome.fatal:
+                        continue
                     if outcome.fatal and outcome.error is not None:
                         fatal_indices.add(idx)
                         halt.stop(RunStatus.ABORTED, error=outcome.error)
@@ -1208,7 +1329,7 @@ async def async_parallel_iter[T, R](
                     yield result
                     if _yield_ends_stream(result):
                         return
-                    if run_stop.stopped and not fatal_indices:
+                    if run_stop.stopped and not halt.aborted:
                         return
             if ordered:
                 while next_yield in buffered:
@@ -1217,7 +1338,9 @@ async def async_parallel_iter[T, R](
                     yield ordered_result
                     if _yield_ends_stream(ordered_result):
                         return
-                if run_stop.stopped and not buffered:
+                if run_stop.stopped and not halt.aborted and not buffered:
+                    return
+                if fatal_yielded:
                     return
             _maybe_start_pull()
     finally:

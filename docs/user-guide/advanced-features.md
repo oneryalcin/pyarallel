@@ -354,6 +354,14 @@ if result.status is RunStatus.CANCELLED:
   sends `SIGINT` to the whole process group, interrupting worker processes
   directly.
 
+A token is a latch, not a pulse — once stopped, every run given it cancels
+immediately; use a fresh token per campaign.
+
+Collected APIs only (`parallel_map` / `async_parallel_map` and
+decorator `.map()`): streaming already has cooperative stop by
+construction — `break` out of the loop (sync) or close the stream
+(async, `aclosing`).
+
 ## Run Context (`current_run()`) and Fatal Errors (`stop_on=`)
 
 Inside any running task (thread, sequential, or async), `current_run()`
@@ -417,14 +425,6 @@ A `stop_on=` match is **never retried**, immediately flips the unified stop
 state so admission halts and sleeping workers wake up, marks the run
 `RunStatus.ABORTED`, and attaches the triggering exception to
 `result.stop_error`.
-
-A token is a latch, not a pulse — once stopped, every run given it cancels
-immediately; use a fresh token per campaign.
-
-Collected APIs only (`parallel_map` / `async_parallel_map` and
-decorator `.map()`): streaming already has cooperative stop by
-construction — `break` out of the loop (sync) or close the stream
-(async, `aclosing`).
 
 ## Early Abort — `max_errors`
 

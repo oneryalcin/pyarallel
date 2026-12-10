@@ -205,7 +205,13 @@ def _execute_outcome(
     now_fn = time.perf_counter if eff_clock is _SYSTEM_CLOCK else eff_clock.now
     start = now_fn()
     if stop is not None and stop.stopped:
-        return _Outcome(None, _stop_outcome_error(halt, "stopped before start"), 0, 0.0)
+        return _Outcome(
+            None,
+            _stop_outcome_error(halt, "stopped before start"),
+            0,
+            0.0,
+            stopped=True,
+        )
     for attempt in range(attempts):
         if attempt > 0:
             if stop is not None and stop.stopped:
@@ -214,6 +220,7 @@ def _execute_outcome(
                     _stop_outcome_error(halt, "stopped before retry"),
                     made,
                     now_fn() - start,
+                    stopped=True,
                 )
             if limiter is not None and not limiter._wait_interruptible(
                 stop_wait=stop_wait
@@ -223,6 +230,7 @@ def _execute_outcome(
                     _stop_outcome_error(halt, "stopped while waiting to retry"),
                     made,
                     now_fn() - start,
+                    stopped=True,
                 )
         made = attempt + 1
         sent_at = limiter._clock.now() if limiter is not None else None
@@ -230,7 +238,13 @@ def _execute_outcome(
             value = fn(item)
         except Exception as exc:
             last_exc = exc
-            if _matches_stop_on(stop_on, exc):
+            try:
+                is_fatal = _matches_stop_on(stop_on, exc)
+            except Exception as pred_exc:
+                # Consistent across all engines: a raising stop_on predicate
+                # replaces the item error instead of crashing the driver.
+                return _Outcome(None, pred_exc, made, now_fn() - start)
+            if is_fatal:
                 # Fatal stop_on error wins over both Retry and KeyedBreaker:
                 # never retry, and trip the unified stop state immediately.
                 last_fatal = True
@@ -272,6 +286,7 @@ def _execute_outcome(
                                 ),
                                 made,
                                 now_fn() - start,
+                                stopped=True,
                             )
                     else:
                         if stop is not None and stop.stopped:
@@ -282,6 +297,7 @@ def _execute_outcome(
                                 ),
                                 made,
                                 now_fn() - start,
+                                stopped=True,
                             )
                         eff_clock.sleep(delay)
         else:
@@ -1084,7 +1100,11 @@ def _collected_map(
                     completions.put((None, item_idx, outcome, None))
                     return outcome
 
-                future = _submit_task(pool, executor, _run_and_enqueue, item)
+                ctx_token = _CURRENT_RUN.set(run_ctx)
+                try:
+                    future = _submit_task(pool, executor, _run_and_enqueue, item)
+                finally:
+                    _CURRENT_RUN.reset(ctx_token)
             else:
                 future = _submit_task(pool, executor, task_fn, item)
             in_flight[future] = idx
@@ -1127,15 +1147,7 @@ def _collected_map(
                 results[idx] = _Failure(error)
                 failures += 1
                 halt.stop(RunStatus.ABORTED, error=error)
-                return
-            if run_stop.stopped and (
-                isinstance(error, Cancelled)
-                or (
-                    outcome is not None
-                    and outcome.attempts == 0
-                    and isinstance(error, (Aborted, TimeoutError))
-                )
-            ):
+            elif outcome is not None and outcome.stopped:
                 if breaker is not None and idx in breaker_probe:
                     bkey_p, is_p = breaker_probe.pop(idx)
                     if is_p:
@@ -1143,18 +1155,19 @@ def _collected_map(
                 results[idx] = _Failure(error)
                 halt.stop(RunStatus.CANCELLED)
                 return
-            if breaker is not None and idx in breaker_probe:
-                bkey_p, is_p = breaker_probe.pop(idx)
-                breaker._on_exception(
-                    bkey_p,
-                    error,
-                    is_probe=is_p,
-                    refused=outcome.refused if outcome is not None else False,
-                )
-            results[idx] = _Failure(error)
-            failures += 1
-            if max_errors is not None and failures >= max_errors:
-                halt.stop(RunStatus.ABORTED)
+            else:
+                if breaker is not None and idx in breaker_probe:
+                    bkey_p, is_p = breaker_probe.pop(idx)
+                    breaker._on_exception(
+                        bkey_p,
+                        error,
+                        is_probe=is_p,
+                        refused=outcome.refused if outcome is not None else False,
+                    )
+                results[idx] = _Failure(error)
+                failures += 1
+                if max_errors is not None and failures >= max_errors:
+                    halt.stop(RunStatus.ABORTED)
         else:
             assert outcome is not None
             if breaker is not None and idx in breaker_probe:
@@ -1207,7 +1220,6 @@ def _collected_map(
     # is what the v0.5/v0.6 review races were about. The aftermath below
     # the loop fills unresolved slots according to the stop reason and
     # never touches the source again (no-drain).
-    ctx_token = _CURRENT_RUN.set(run_ctx)
     try:
         while True:
             # Stop first, then deadline — an already-stopped token or
@@ -1348,7 +1360,6 @@ def _collected_map(
         pool.shutdown(wait=wait_for_pool, cancel_futures=stopped)
         if store is not None:
             store.close()
-        _CURRENT_RUN.reset(ctx_token)
 
     return ParallelResult(
         results, status=halt.status, meta=meta, keys=keys, stop_error=halt.error
@@ -1411,7 +1422,6 @@ def _sequential_collected_map(
     if worker_init is not None:
         worker_init()
 
-    ctx_token = _CURRENT_RUN.set(run_ctx)
     try:
         for idx, item in enumerate(items):
             if run_stop.stopped:
@@ -1502,13 +1512,17 @@ def _sequential_collected_map(
                     results[idx] = _Failure(Cancelled("cancelled by StopToken"))
                     halt.stop(RunStatus.CANCELLED)
                     break
-                outcome = task_fn(item)
+                ctx_token = _CURRENT_RUN.set(run_ctx)
+                try:
+                    outcome = task_fn(item)
+                finally:
+                    _CURRENT_RUN.reset(ctx_token)
                 meta[idx] = (outcome.attempts, outcome.duration)
                 if outcome.fatal and outcome.error is not None:
                     results[idx] = _Failure(outcome.error)
                     failures += 1
                     halt.stop(RunStatus.ABORTED, error=outcome.error)
-                elif run_stop.stopped and isinstance(outcome.error, Cancelled):
+                elif outcome.stopped and outcome.error is not None:
                     results[idx] = _Failure(outcome.error)
                     halt.stop(RunStatus.CANCELLED)
                     break
@@ -1583,7 +1597,6 @@ def _sequential_collected_map(
     finally:
         if store is not None:
             store.close()
-        _CURRENT_RUN.reset(ctx_token)
 
     return ParallelResult(
         results, status=halt.status, meta=meta, keys=keys, stop_error=halt.error
@@ -1678,16 +1691,6 @@ def parallel_starmap[R](
         parallel_starmap(add, [(1, 2), (3, 4)])  # [3, 7]
     """
     if executor in ("process", "interpreter"):
-        if stop_on is not None:
-            try:
-                pickle.dumps(stop_on)
-            except Exception as exc:
-                raise ValueError(
-                    f"This stop_on= cannot be pickled for executor={executor!r} "
-                    "— pass a tuple of exception classes or a module-level "
-                    "function, not a lambda or closure. Alternatively use "
-                    "executor='thread'."
-                ) from exc
         resolved = _resolve_process_target(fn)
         # The wrapper below hides fn's qualname from _build_task_fn, so the
         # interpreter __main__ rejection must happen here. Sequential runs
@@ -1900,20 +1903,24 @@ def parallel_iter[T, R](
             _CURRENT_RUN.reset(ctx_token)
         return True
 
-    def _failures_pending() -> int:
+    def _failures_pending() -> tuple[int, bool]:
         # Completed-but-unprocessed failures, peeked without consuming
         # (Future.result() on a done future is idempotent). With a rate
         # limiter, filling the window can take whole seconds — a dead API
         # must stop admission mid-fill, not after the window is paid for.
         n = 0
+        has_fatal = False
         for f in list(in_flight):
             if f.done():
                 try:
-                    if f.result().error is not None:
+                    out = f.result()
+                    if out.fatal:
+                        has_fatal = True
+                    if out.error is not None:
                         n += 1
                 except Exception:
                     n += 1
-        return n
+        return n, has_fatal
 
     def _admit() -> None:
         # The engine invariant: in_flight + buffered never exceeds the
@@ -1922,16 +1929,21 @@ def parallel_iter[T, R](
         while len(in_flight) + len(buffered) < window:
             if halt.stopped or run_stop.stopped:
                 return
-            if max_errors is not None and failures + _failures_pending() >= max_errors:
+            pending_errs, pending_fatal = _failures_pending()
+            if pending_fatal:
+                return
+            if max_errors is not None and failures + pending_errs >= max_errors:
                 return  # aborting — no new work
             if not _submit_next():
                 return
 
     fatal_indices: set[int] = set()
+    fatal_yielded = False
 
     def _yield_ends_stream(item_result: ItemResult[R]) -> bool:
-        nonlocal yielded_failures
+        nonlocal yielded_failures, fatal_yielded
         if item_result.index in fatal_indices:
+            fatal_yielded = True
             return True
         if item_result.ok or max_errors is None:
             return False
@@ -1951,6 +1963,10 @@ def parallel_iter[T, R](
                 result: ItemResult[R]
                 try:
                     outcome = future.result()
+                    if outcome.stopped and not outcome.fatal:
+                        # Sibling bailed out because another item stopped the run;
+                        # never yield synthetic bailout markers over real items.
+                        continue
                     if outcome.fatal and outcome.error is not None:
                         fatal_indices.add(idx)
                         halt.stop(RunStatus.ABORTED, error=outcome.error)
@@ -1968,7 +1984,7 @@ def parallel_iter[T, R](
                     yield result
                     if _yield_ends_stream(result):
                         return
-                    if run_stop.stopped and not fatal_indices:
+                    if run_stop.stopped and not halt.aborted:
                         return
                     _admit()
             if ordered:
@@ -1978,7 +1994,9 @@ def parallel_iter[T, R](
                     yield ordered_result
                     if _yield_ends_stream(ordered_result):
                         return
-                if run_stop.stopped and not buffered:
+                if run_stop.stopped and not halt.aborted and not buffered:
+                    return
+                if fatal_yielded:
                     return
                 _admit()
     finally:

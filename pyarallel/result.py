@@ -114,6 +114,7 @@ class _Outcome:
     duration: float
     refused: bool = False
     fatal: bool = False
+    stopped: bool = False
 
 
 def _item_result(
