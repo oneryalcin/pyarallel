@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- New: pluggable `LimiterBackend` protocol and zero-dependency
+  `SqliteLimiterBackend` (single-row GCRA under `BEGIN IMMEDIATE` using
+  SQLite's `unixepoch('subsec')` clock, `0o600` file permissions, fail-closed)
+  for sharing one `Limiter` quota and `Retry-After` pauses across processes
+  (`Limiter(..., backend=..., key=...)`) (#60).
 - New: opt-in adaptive (AIMD) rate limiting on `Limiter(..., adaptive=True)`
   with `Limiter.rate` and `Retry(throttle_if=...)` (prewired on
   `Retry.for_http()` for 429/503 without cutting on connection errors or

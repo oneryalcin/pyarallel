@@ -115,3 +115,37 @@ With `adaptive=True`, the configured `RateLimit` is the **ceiling**:
 - Like `Limiter.pause()`, adaptive rate feedback applies to in-process engines
   (`executor="thread"`, `sequential=True`, and async); `executor="process"` and
   `"interpreter"` workers do not share the parent `Limiter`.
+
+## Sharing a Quota Across Processes (`LimiterBackend`)
+
+By default, `Limiter` holds its bucket in memory (one process). When several
+processes or containers share one API key — e.g. a cron job and a backfill —
+pass a `LimiterBackend` and a `key=`:
+
+```python
+from pyarallel import Limiter, RateLimit, SqliteLimiterBackend, parallel_map
+
+with SqliteLimiterBackend("quota.db") as backend:
+    limiter = Limiter(
+        RateLimit(600, "minute"),
+        backend=backend,
+        key="companies-house",
+    )
+    result = parallel_map(call_api, items, workers=8, rate_limit=limiter)
+```
+
+`SqliteLimiterBackend` uses a single-row GCRA reservation model under
+`BEGIN IMMEDIATE` and SQLite's `unixepoch('subsec')` clock, so multiple
+processes on one host share one rate budget and cross-process `Retry-After`
+pauses without read-modify-write races. If the backend is unavailable, it fails
+closed (raises) rather than falling back to unlimited throughput.
+
+For multi-host quotas, implement the two-method `LimiterBackend` protocol
+(`acquire(key, rate) -> float` and `pause(key, seconds) -> None`):
+
+- **Postgres:** keep one row per `key` (`next_allowed DOUBLE PRECISION`,
+  `not_before DOUBLE PRECISION`), run `SELECT ... FOR UPDATE` with
+  `EXTRACT(EPOCH FROM clock_timestamp())` as the clock, and update
+  `next_allowed = GREATEST(next_allowed, now) + interval` when granted.
+- **Redis:** run an atomic Lua GCRA script using `redis.call('TIME')` so all
+  hosts share Redis's clock and `pause()` updates the same key's `not_before`.
