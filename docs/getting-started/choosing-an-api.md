@@ -1,4 +1,4 @@
-# Which API Should I Use?
+# Which API & Policy Should I Use?
 
 Pyarallel's surface is small — one decision tree covers all of it.
 
@@ -7,16 +7,14 @@ Is your function async (async def)?
 │
 ├─ NO (sync) ──► Do you need results incrementally / constant memory?
 │               ├─ NO  ──► parallel_map(fn, items)          ← start here
-│               ├─ YES ──► parallel_iter(fn, items)
-│               └─ items are argument TUPLES?
-│                          parallel_starmap(fn, pairs)
+│               └─ YES ──► parallel_iter(fn, items)
 │
 └─ YES ───────► Do you need results incrementally / constant memory?
                 ├─ NO  ──► async_parallel_map(fn, items)
-                ├─ YES ──► async_parallel_iter(fn, items)
-                └─ items are argument TUPLES?
-                           async_parallel_starmap(fn, pairs)
+                └─ YES ──► async_parallel_iter(fn, items)
 ```
+
+*(If each item is a tuple of arguments to unpack as `fn(*args)`, use `parallel_starmap` or `async_parallel_starmap`.)*
 
 One caveat on the starmap branch: the starmaps cover the common
 "unpack these tuples" case but don't take `checkpoint=`, `max_errors=`,
@@ -39,6 +37,7 @@ result = parallel_map(process, pairs, checkpoint="run.ckpt")
 | Async function | `async_parallel_map` | `async_parallel_iter` |
 | Returns | `ParallelResult` at the end | `ItemResult`s as they finish |
 | Memory | holds all results | constant (windowed) |
+| Rate limit, retry, `max_errors`, `stop_on` | yes | yes |
 | Checkpoint/resume | yes | no |
 | Wall-clock `timeout=` | yes | no (use `task_timeout=` in async) |
 
@@ -67,7 +66,7 @@ parallelizing someone else's callable at a call site. Use the
 declared once, next to its definition:
 
 ```python
-@parallel(workers=8, rate_limit=10, retry=Retry(attempts=3))
+@parallel(workers=8, rate_limit=10, retry=Retry(attempts=3))  # 10 req/s
 def fetch(url: str) -> dict:
     ...
 
@@ -91,6 +90,38 @@ event loop, no pool involved.
 | `"interpreter"` | CPU-bound, Python 3.14+ | One OS process, GIL-free parallelism; ~50ms startup per worker on a standard build (~100ms free-threaded; machine-dependent); same module-scope constraint |
 
 Numbers and methodology: [`benchmarks/`](https://github.com/oneryalcin/pyarallel/tree/main/benchmarks).
+
+## Which Policy Do I Need?
+
+### Traffic Shaping ([Rate Limiting & Concurrency](../user-guide/rate-limiting-and-concurrency.md))
+
+| Need | Use |
+|---|---|
+| Simple RPS cap on one call | `rate_limit=10` (10 req/s) or `RateLimit(100, "minute", burst=20)` |
+| Multiple calls share one API key | `Limiter(RateLimit(100, "minute"))` |
+| Unknown or shared server quota | `Limiter(..., adaptive=True)` |
+| Multiple OS processes share one quota | `Limiter(..., backend=SqliteLimiterBackend("rate.db"), key="api")` |
+| Many hosts/tenants — don't let one slow key block others | `KeyedLimiter(key=..., rate=..., max_in_flight=...)` |
+| Shared concurrency cap across operations (e.g., DB pool) | `Bulkhead(8)` |
+
+### Failures, Refusals & Deferral ([Retries, Breakers & Deferral](../user-guide/retries-breakers-and-deferral.md))
+
+| Need | Use |
+|---|---|
+| Transient 429/503/502/network errors | `Retry.for_http(on=(...,))` (also pauses shared `Limiter`) |
+| One target keeps refusing (403/WAF) while others are fine | `KeyedBreaker(key=..., trip_on=..., threshold=3, within=60, cooldown=30)` |
+| Item isn't ready yet — wait without burning retry attempts | `raise Defer(until=..., reason=...)` |
+| Fatal error (401 revoked key) — abort immediately, no retry | `stop_on=(AuthError,)` or `stop_on=lambda exc: ...` |
+| Dead API — bound blast radius to *N* failures | `max_errors=10` |
+
+### Stopping & Resuming ([Stopping & Run Context](../user-guide/stopping-and-run-context.md) · [Checkpointing](../user-guide/checkpointing.md))
+
+| Need | Use |
+|---|---|
+| Resume after crash or `Ctrl-C` | `checkpoint="run.ckpt"` (optional: `checkpoint_key=...`, `checkpoint_version=...`) |
+| Graceful `Ctrl-C` in a CLI script | `interrupt="stop"` + `drain=30.0` |
+| External stop (`SIGTERM`, watchdog) | `stop=StopToken()` + `drain=30.0` |
+| Paginated / multi-request items or cooperative exit inside a task | `current_run().limiter.wait()` (or `await ...wait_async()`) and `current_run().stopped` |
 
 ## When you don't need pyarallel at all
 

@@ -35,7 +35,7 @@ result = parallel_map(
     classify, tickets,
     workers=10,
     rate_limit=limiter,
-    retry=Retry.for_http(               # 429 + Retry-After, prewired (v0.9)
+    retry=Retry.for_http(               # 429 + Retry-After, prewired
         attempts=4,
         backoff=2.0,
         on=(openai.RateLimitError, openai.APIConnectionError, openai.InternalServerError),
@@ -79,4 +79,9 @@ Why each policy is there:
 The recipe is client-agnostic: swap the `openai` call for
 [LiteLLM](https://docs.litellm.ai/) (multi-provider routing), or raw
 `httpx` — pyarallel only sees a function and its exceptions.
+
+!!! tip "Production upgrades for shared org keys"
+    - **Shared org quota?** Pass `Limiter(RateLimit(450, "minute", burst=10), adaptive=True)` so pyarallel automatically backs off when another team triggers 429s and ramps back up smoothly ([details](../user-guide/rate-limiting-and-concurrency.md#adaptive-rate-limiting-adaptivetrue)).
+    - **Revoked key?** Add `stop_on=(openai.AuthenticationError,)` to abort immediately on the first auth failure without spending retries ([details](../user-guide/stopping-and-run-context.md#fatal-errors-stop_on)).
+    - **Graceful `Ctrl-C`?** Add `interrupt="stop", drain=30.0` so in-flight completions finish and commit to `classify.ckpt` before exiting ([details](../user-guide/stopping-and-run-context.md#graceful-ctrl-c-interruptstop)).
 

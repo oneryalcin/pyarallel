@@ -47,7 +47,7 @@ contract:
   picklable, (b) a checkpoint is only usable by code that can import
   the pickled types, and (c) **a checkpoint file is code — never resume
   from a file you didn't create** (see the
-  [security note](../user-guide/advanced-features.md#checkpoint-resume)).
+  [security note](../user-guide/checkpointing.md#honest-crash-boundaries-security)).
 - **Python version**: pickled with the running interpreter's default
   protocol; files move across Python versions within pickle's own
   compatibility rules (protocol 5 reads on every supported Python).

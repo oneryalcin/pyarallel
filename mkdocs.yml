@@ -23,8 +23,17 @@ nav:
   - Getting Started:
     - Installation: getting-started/installation.md
     - Quick Start: getting-started/quickstart.md
-    - Which API Should I Use?: getting-started/choosing-an-api.md
+    - Which API & Policy Should I Use?: getting-started/choosing-an-api.md
     - Comparison: getting-started/comparison.md
+  - User Guide:
+    - Rate Limiting & Concurrency: user-guide/rate-limiting-and-concurrency.md
+    - Retries, Circuit Breakers & Deferral: user-guide/retries-breakers-and-deferral.md
+    - Stopping, Timeouts & Run Context: user-guide/stopping-and-run-context.md
+    - Checkpointing & Resume: user-guide/checkpointing.md
+    - Streaming & Executors: user-guide/streaming.md
+    - Testing: user-guide/testing.md
+    - Best Practices: user-guide/best-practices.md
+    - Troubleshooting: user-guide/troubleshooting.md
   - Cookbook:
     - Overview: cookbook/index.md
     - Batch LLM Calls: cookbook/llm-batch-calls.md
@@ -39,15 +48,11 @@ nav:
     - Streaming ETL: cookbook/streaming-etl.md
     - NCBI / Entrez Batch: cookbook/ncbi-entrez-batch.md
     - CPU-Bound Fan-Out: cookbook/cpu-fanout.md
-  - User Guide:
-    - Advanced Features: user-guide/advanced-features.md
-    - Best Practices: user-guide/best-practices.md
-    - Testing: user-guide/testing.md
-    - Troubleshooting: user-guide/troubleshooting.md
   - API Reference:
-    - Core: api-reference/core.md
+    - Core (Sync): api-reference/core.md
     - Async: api-reference/async.md
-    - Rate Limiting: api-reference/rate-limiting.md
+    - Rate Limiting & Policies: api-reference/rate-limiting.md
+    - Control, Context & Testing: api-reference/control-and-testing.md
   - Development:
     - Contributing: development/CONTRIBUTING.md
     - Compatibility & Policies: development/policies.md
@@ -68,31 +73,39 @@ plugins:
         # The single-page guide split into the Cookbook in v0.8 — keep the
         # 0.7.0 URL (shipped, linked from the README) alive.
         user-guide/real-world-patterns.md: cookbook/index.md
+        # Split into focused topic guides — keep old URL alive.
+        user-guide/advanced-features.md: user-guide/rate-limiting-and-concurrency.md
   - llmstxt:
       markdown_description: >
         pyarallel is a zero-dependency Python library for fanning out one
         function over many inputs against rate-limited services — parallel
-        map with token-bucket rate limiting, retry with server-driven
-        (Retry-After) backoff, SQLite checkpoint/resume, early abort, and
-        constant-memory streaming, for sync and async.
+        map with token-bucket & adaptive rate limiting, per-key limiting and
+        bulkheads, retry with server-driven (Retry-After) backoff, per-target
+        circuit breaking, task deferral, SQLite checkpoint/resume, cooperative
+        stop with bounded drain, run context, and constant-memory streaming,
+        for sync and async.
       sections:
         Getting Started:
           - index.md: Overview and the fan-out niche
           - getting-started/quickstart.md: Quick start
-          - getting-started/choosing-an-api.md: Choose collected, streaming, sync, or async
+          - getting-started/choosing-an-api.md: Choose APIs and policies
           - getting-started/comparison.md: When to use pyarallel vs alternatives
-          - user-guide/troubleshooting.md: Diagnose common failures
+        User Guide:
+          - user-guide/*.md
         Cookbook:
           - cookbook/*.md
         Reference:
           - api-reference/*.md
-          - user-guide/*.md
 
 markdown_extensions:
   - admonition
   - codehilite
   - pymdownx.highlight
-  - pymdownx.superfences
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
   - pymdownx.tabbed
   - toc:
       permalink: true

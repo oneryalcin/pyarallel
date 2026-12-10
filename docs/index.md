@@ -1,78 +1,99 @@
 # Pyarallel
 
-**One function. Many inputs. One rate-limited service pushing back.**
+**One function. Many inputs. One external service pushing back.**
 
-Pyarallel is the fan-out layer for API jobs that need more than a thread
-pool: shared rate limits, coordinated `Retry-After` backoff, per-item retry,
-crash-safe resume, graceful shutdown, and an honest final status. Sync and
-async, with no runtime dependencies.
+Pyarallel is the fan-out layer for Python API jobs that need more than a bare thread pool: shared rate limits (in-process or cross-process), coordinated `Retry-After` backoff, per-target circuit breaking, task deferral, crash-safe SQLite resume, graceful `Ctrl-C` draining, and an honest final status. Sync and async, **zero runtime dependencies**, Python 3.12+.
+
+## Start in 1 Line, Graduate to Production
+
+Begin with a drop-in parallel map:
 
 ```python
-from pyarallel import Limiter, RateLimit, Retry, parallel_map
+from pyarallel import parallel_map
 
-limiter = Limiter(RateLimit(100, "minute"))
+result = parallel_map(fetch, urls, workers=10)
+values = result.values()  # input order; raises ExceptionGroup if any item failed
+```
+
+When the API starts pushing back, layer in the policies you need — **they coordinate automatically**:
+
+```python
+import requests
+from pyarallel import Limiter, RateLimit, Retry, RunStatus, parallel_map
+
+limiter = Limiter(RateLimit(100, "minute"), adaptive=True)
 
 result = parallel_map(
     fetch,
     urls,
-    workers=12,
-    rate_limit=limiter,
-    retry=Retry.for_http(on=(HttpError,), attempts=5),
-    checkpoint="fetch.ckpt",
-    checkpoint_version="fetch-v2",
-    max_errors=20,
+    workers=10,
+    rate_limit=limiter,                                    # shared budget across the pool
+    retry=Retry.for_http(on=(requests.HTTPError,), attempts=5),  # 429 pauses the pool
+    checkpoint="fetch.ckpt",                               # skip committed rows on restart
+    checkpoint_version="fetch-v2",                         # fail closed if schema changes
+    stop_on=(PermissionError,),                            # abort at once on revoked key
+    max_errors=20,                                         # bound blast radius on dead API
+    interrupt="stop",                                      # 1st Ctrl-C stops cleanly
+    drain=30.0,                                            # let in-flight calls finish
 )
 
-result.raise_on_failure()
-save_all(result.values())
+if result.status is RunStatus.COMPLETED and result.ok:
+    save_all(result.values())
+else:
+    save_partial(result.ok_values())  # explicit opt-in to partial results
 ```
 
-When one task receives `429 Retry-After`, the shared limiter pauses the
-pool instead of letting every worker rediscover the quota. If the process
-dies, rerunning the same job loads durably completed items from the
-checkpoint. Calls accepted remotely but not yet committed locally may replay.
+## Why Pyarallel Instead of Hand-Rolled Glue?
 
-## See the claims fail or pass
+| Production failure mode | `ThreadPoolExecutor` / `asyncio.gather` + `tenacity` | Pyarallel |
+|---|---|---|
+| **429 `Retry-After`** | One worker sleeps; the other 9 keep hammering the quota | One 429 pauses the shared `Limiter` for the whole pool |
+| **Unknown or shared quota** | Fixed rate is too slow or causes 429 loops | `Limiter(..., adaptive=True)` cuts pace on throttle and ramps back up automatically; `SqliteLimiterBackend` shares quotas across processes |
+| **One bad host among 100** | Slow/refusing host blocks healthy hosts or aborts the run | `KeyedLimiter` isolates per-key pacing; `KeyedBreaker` skips refusing targets (`Skipped`) without tripping `max_errors` |
+| **Crash or `Ctrl-C` mid-run** | Progress lost or restarted from item 0 | `checkpoint=` skips durable rows on rerun; `interrupt="stop"` + `drain=` lands in-flight work |
+| **Revoked credentials** | Retries burn quota on every item | `stop_on=` aborts immediately without retry and records `result.stop_error` |
+| **Partial failures** | Truncated results silently look like complete results | `RunStatus` distinguishes `COMPLETED`, `TIMED_OUT`, `ABORTED`, `CANCELLED`; `.values()` refuses partials |
 
-The repository includes a self-checking resilience demo. It starts a local
-fake API, compares worker-local 429 retries with a coordinated pool pause,
-and kills both a plain thread-pool control and a checkpointed child process.
-The server verifies that the control repeats every accepted call while the
-checkpointed run skips durable completions; accepted-but-uncommitted boundary
-calls may honestly replay:
+## How It Works at a Glance
+
+```mermaid
+flowchart LR
+    In["Lazy Inputs"] --> Lim["Shared Rate Limiter"]
+    Lim --> Run["Workers + Coordinated Retry"]
+    Run -- "429 Retry-After" --> Lim
+    Run --> Out["Checkpoint + ParallelResult"]
+```
+
+For the full item lifecycle (including `KeyedBreaker`, `KeyedLimiter`, `Defer`, and `current_run()`), see [Retries, Circuit Breakers & Deferral](user-guide/retries-breakers-and-deferral.md).
+
+## See the Claims Prove Themselves
+
+Run the self-checking local resilience demo (~10s, zero credentials, zero external services):
 
 ```bash
 python examples/resilience_demo.py
 ```
 
-No credentials or external service required. The same demo runs against the
-built wheel in CI.
+It spins up a local fake API, compares worker-local 429 sleeps against a coordinated pool pause, and `SIGKILL`s both a plain thread-pool control and a checkpointed child process to verify crash recovery. The same demo runs against the built wheel in CI.
 
-## Choose your path
+!!! note "Honest guarantees & boundaries"
+    - **Checkpoints are at-least-once at the crash boundary:** durably committed rows are skipped on rerun, while calls accepted remotely but not yet committed locally when the process dies may replay. For non-idempotent mutations (like rotating secrets), pair checkpoints with remote idempotency keys.
+    - **Explicit scope:** pyarallel is deliberately *not* a task queue, DAG engine, or distributed cluster. It is for one common shape: apply one function to many inputs while an external service controls the pace.
 
-- **New here?** Run the [Quick Start](getting-started/quickstart.md) for one
-  complete API-job pattern.
-- **Choosing an API?** The [one-page decision guide](getting-started/choosing-an-api.md)
-  covers collected, streaming, sync, async, decorators, and executors.
-- **Building a real job?** Start from the [Cookbook](cookbook/index.md) or the
-  runnable [production template](https://github.com/oneryalcin/pyarallel/blob/main/examples/07_production_api_job.py).
-- **Evaluating the fit?** Read the [honest comparison](getting-started/comparison.md),
-  including when the standard library, Prefect, or Ray is a better choice.
-- **Something went wrong?** Go directly to [Troubleshooting](user-guide/troubleshooting.md)
-  or [Testing](user-guide/testing.md).
+## Choose Your Path
 
-## The contract
-
-- **Explicit:** ordinary calls remain ordinary; `.map()` opts into fan-out.
-- **Coordinated:** retry and rate limiting share one view of server pressure.
-- **Bounded:** iterables are consumed lazily through an admission window.
-- **Resumable:** completed items are committed before progress is reported.
-- **Honest:** `RunStatus` distinguishes completion, timeout, abort, and
-  cancellation; a truncated run is never `.ok`.
-
-Pyarallel deliberately is not a task queue, DAG engine, or distributed
-system. It is for one common shape: apply one function to many inputs while
-an external service controls the pace.
+- **New here?** Start with the [Quick Start](getting-started/quickstart.md) — paste-and-run in 5 seconds, then graduate to production policies.
+- **Picking an API or policy?** Read [Which API & Policy Should I Use?](getting-started/choosing-an-api.md) for side-by-side decision tables.
+- **Deep dives by topic:**
+  - [Rate Limiting & Concurrency](user-guide/rate-limiting-and-concurrency.md) — `RateLimit`, `Limiter`, adaptive pacing, `SqliteLimiterBackend`, `KeyedLimiter`, `Bulkhead`
+  - [Retries, Circuit Breakers & Deferral](user-guide/retries-breakers-and-deferral.md) — `Retry.for_http`, `KeyedBreaker`, `Defer` / `Deferred` / `Starved`
+  - [Stopping, Timeouts & Run Context](user-guide/stopping-and-run-context.md) — `max_errors`, `stop_on`, `StopToken`, `drain`, `interrupt="stop"`, `current_run()`
+  - [Checkpointing & Resume](user-guide/checkpointing.md) — SQLite resume, `checkpoint_key`, `checkpoint_version`, `checkpoint_info`
+  - [Streaming & Executors](user-guide/streaming.md) — `parallel_iter`, `async_parallel_iter`, `ordered=True`, `AsyncIterable`, process/interpreter pools
+  - [Testing](user-guide/testing.md) — `sequential=True`, `FakeClock` & `Clock`
+- **Building a real job?** Browse the [Cookbook](cookbook/index.md) or copy [examples/07_production_api_job.py](https://github.com/oneryalcin/pyarallel/blob/main/examples/07_production_api_job.py).
+- **Evaluating the fit?** Read the [honest comparison](getting-started/comparison.md) (stdlib, `tenacity`, Prefect, Celery, Ray).
+- **Looking up a signature?** Go to the [API Reference](api-reference/core.md).
 
 ## License
 
