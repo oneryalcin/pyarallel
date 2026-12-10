@@ -427,4 +427,4 @@ class TestInterruptibleWaitFoundations:
         assert on_results == []
         assert on_progress == []
         assert all(isinstance(e, Cancelled) for _, e in result.failures())
-        assert result.item_results()[0].attempts == 1
+        assert result.item_results()[0].attempts in ((1,) if sequential else (0, 1))

@@ -155,10 +155,19 @@ class Limiter:
         if seconds <= 0:
             return
         with self._lock:
-            deadline = self._clock() + seconds
+            now = self._clock()
+            deadline = now + seconds
             if deadline > self._not_before:
+                if self._updated < now:
+                    tokens = min(
+                        self._capacity,
+                        self._tokens + (now - self._updated) * self._rate,
+                    )
+                    accrued = tokens + (deadline - now) * self._rate
+                else:
+                    accrued = self._tokens + (deadline - self._updated) * self._rate
                 self._not_before = deadline
-                self._tokens = 1.0
+                self._tokens = min(1.0, accrued)
                 self._updated = deadline
 
     def _probe(self) -> float:
@@ -169,7 +178,12 @@ class Limiter:
         with self._lock:
             now = self._clock()
             if self._not_before > now:
-                return self._not_before - now
+                extra = (
+                    0.0
+                    if self._tokens >= 1.0 - _GRANT_EPSILON
+                    else (1.0 - self._tokens) / self._rate
+                )
+                return (self._not_before - now) + extra
             elapsed = max(0.0, now - self._updated)
             tokens = min(self._capacity, self._tokens + elapsed * self._rate)
             if tokens >= 1.0 - _GRANT_EPSILON:
