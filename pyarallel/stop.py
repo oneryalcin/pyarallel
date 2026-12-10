@@ -66,6 +66,10 @@ class StopToken:
         """True once ``stop()`` has been called."""
         return self._event.is_set()
 
+    def _wait(self, timeout: float) -> bool:
+        """Wait up to *timeout* seconds for stop; returns True if stopped."""
+        return self._event.wait(timeout)
+
     def _register(self, callback: Callable[[], None]) -> Callable[[], None]:
         """Engine hook: run *callback* on stop (immediately if already
         stopped). Returns an unregister function — engines must call it

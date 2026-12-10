@@ -90,6 +90,40 @@ class Limiter:
                 return 0.0
             return max((1.0 - self._tokens) / self._rate, _MIN_WAIT)
 
+    @classmethod
+    def _with_clock(cls, rate_limit: RateLimit, clock: Callable[[], float]) -> Limiter:
+        """Construct a ``Limiter`` bound to a custom monotonic clock (test seam)."""
+        inst = cls(rate_limit)
+        inst._clock = clock
+        inst._updated = clock()
+        return inst
+
+    def _wait_interruptible(
+        self,
+        timeout: float | None = None,
+        stop_wait: Callable[[float], bool] | None = None,
+    ) -> bool:
+        """Block until a token is granted, waking immediately on *stop_wait*.
+
+        If *stop_wait* is provided (e.g. ``stop._event.wait``), sleeps wait on
+        that event rather than ``time.sleep`` so cancellation wakes up
+        immediately with zero polling and zero token consumption.
+        """
+        deadline = (self._clock() + timeout) if timeout is not None else None
+        while True:
+            if stop_wait is not None and stop_wait(0.0):
+                return False
+            delay = self._try_acquire()
+            if delay <= 0:
+                return True
+            if deadline is not None and self._clock() + delay > deadline:
+                return False
+            if stop_wait is not None:
+                if stop_wait(delay):
+                    return False
+            else:
+                time.sleep(delay)
+
     def wait(self, timeout: float | None = None) -> bool:
         """Block the calling thread until a token is granted.
 
@@ -100,14 +134,7 @@ class Limiter:
         sleeping the budget away. This is what lets a driver honor a
         total ``timeout=`` while pacing submissions.
         """
-        deadline = (self._clock() + timeout) if timeout is not None else None
-        while True:
-            delay = self._try_acquire()
-            if delay <= 0:
-                return True
-            if deadline is not None and self._clock() + delay > deadline:
-                return False
-            time.sleep(delay)
+        return self._wait_interruptible(timeout=timeout)
 
     async def wait_async(self) -> None:
         """Await until a token is granted."""
@@ -128,10 +155,19 @@ class Limiter:
         if seconds <= 0:
             return
         with self._lock:
-            deadline = self._clock() + seconds
+            now = self._clock()
+            deadline = now + seconds
             if deadline > self._not_before:
+                if self._updated < now:
+                    tokens = min(
+                        self._capacity,
+                        self._tokens + (now - self._updated) * self._rate,
+                    )
+                    accrued = tokens + (deadline - now) * self._rate
+                else:
+                    accrued = self._tokens + (deadline - self._updated) * self._rate
                 self._not_before = deadline
-                self._tokens = 1.0
+                self._tokens = min(1.0, accrued)
                 self._updated = deadline
 
     def _probe(self) -> float:
@@ -142,7 +178,12 @@ class Limiter:
         with self._lock:
             now = self._clock()
             if self._not_before > now:
-                return self._not_before - now
+                extra = (
+                    0.0
+                    if self._tokens >= 1.0 - _GRANT_EPSILON
+                    else (1.0 - self._tokens) / self._rate
+                )
+                return (self._not_before - now) + extra
             elapsed = max(0.0, now - self._updated)
             tokens = min(self._capacity, self._tokens + elapsed * self._rate)
             if tokens >= 1.0 - _GRANT_EPSILON:

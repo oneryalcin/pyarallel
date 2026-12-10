@@ -349,3 +349,82 @@ class TestPacingSpinRegression:
         cpu_used = time.process_time() - cpu_before
         assert r.status is RunStatus.CANCELLED
         assert cpu_used < 0.2
+
+
+class TestInterruptibleWaitFoundations:
+    """StopToken wakes rate-limit waits and retry backoffs immediately."""
+
+    def test_limiter_wait_interruptible_wakes_immediately_and_consumes_nothing(
+        self,
+    ) -> None:
+        from pyarallel import Limiter, RateLimit
+
+        limiter = Limiter(RateLimit(0.05, "second", burst=1))  # 20s per token
+        assert limiter.wait(timeout=0.1)  # drain the 1 burst token
+
+        token = StopToken()
+        timer = threading.Timer(0.05, token.stop)
+        timer.start()
+        try:
+            t0 = time.monotonic()
+            granted = limiter._wait_interruptible(stop_wait=token._wait)
+            elapsed = time.monotonic() - t0
+        finally:
+            timer.cancel()
+
+        assert not granted
+        assert elapsed < 0.5, f"expected instant wakeup, took {elapsed:.2f}s"
+        assert limiter._probe() > 15.0  # no token was consumed
+
+    @pytest.mark.parametrize("sequential", [False, True])
+    def test_sync_retry_backoff_wakes_immediately_on_stop(
+        self, sequential: bool
+    ) -> None:
+        from pyarallel import Retry
+
+        token = StopToken()
+        entered = threading.Event()
+        seen_items: list[int] = []
+        on_results: list[tuple[int, str]] = []
+        on_progress: list[tuple[int, int]] = []
+
+        def always_fail(x: int) -> int:
+            seen_items.append(x)
+            entered.set()
+            raise RuntimeError(f"transient {x}")
+
+        def stop_soon() -> None:
+            entered.wait(timeout=2.0)
+            token.stop()
+
+        stopper = threading.Thread(target=stop_soon, daemon=True)
+        stopper.start()
+
+        t0 = time.monotonic()
+        result = parallel_map(
+            always_fail,
+            [1, 2],
+            workers=1,
+            window_size=2,
+            sequential=sequential,
+            retry=Retry(attempts=3, backoff=60.0, jitter=False),
+            max_errors=1,
+            stop=token,
+            on_result=lambda r: on_results.append((r.index, type(r.error).__name__)),
+            on_progress=lambda done, total: on_progress.append((done, total)),
+        )
+        elapsed = time.monotonic() - t0
+        stopper.join(timeout=2.0)
+
+        assert result.status is RunStatus.CANCELLED
+        assert not result.ok
+        assert elapsed < 1.0, (
+            f"sequential={sequential}: retry backoff pinned for {elapsed:.2f}s"
+        )
+        # Item 2 must never execute post-stop, and cancellation must not be
+        # misclassified as max_errors ABORTED or emit spurious callbacks.
+        assert seen_items == [1]
+        assert on_results == []
+        assert on_progress == []
+        assert all(isinstance(e, Cancelled) for _, e in result.failures())
+        assert result.item_results()[0].attempts in ((1,) if sequential else (0, 1))
