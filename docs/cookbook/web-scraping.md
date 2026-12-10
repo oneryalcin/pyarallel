@@ -22,7 +22,7 @@ def scrape_page(url):
     soup = BeautifulSoup(r.text, "html.parser")
     return {
         "url": url,
-        "title": soup.title.string.strip() if soup.title else None,
+        "title": soup.title.string.strip() if soup.title and soup.title.string else None,
         "links": [a["href"] for a in soup.find_all("a", href=True)],
     }
 
@@ -32,7 +32,7 @@ result = parallel_map(
     scrape_page, urls,
     workers=10,
     rate_limit=RateLimit(5, "second"),     # 5 req/s — polite enough to avoid bans
-    retry=Retry(attempts=3, backoff=2.0, on=(httpx.ConnectError, httpx.ReadTimeout)),
+    retry=Retry.for_http(on=(httpx.HTTPStatusError, httpx.TransportError), attempts=3, backoff=2.0),
     timeout=300.0,                          # 5 min wall-clock limit for the whole job
 )
 ```
@@ -76,4 +76,51 @@ for item in parallel_iter(scrape_page, url_generator(), workers=10,
     else:
         log_failed_url(item.index, item.error)
 ```
+
+## Multi-Host Crawls: Per-Domain Limits & Circuit Breaking
+
+When crawling **many domains at once**, a single global rate limit either
+throttles healthy hosts behind one slow domain or hammers a single small
+site. Pair `KeyedLimiter` (per-domain pacing without head-of-line blocking)
+with `KeyedBreaker` (skip a host that starts returning `403` / WAF blocks
+without aborting the rest of the crawl):
+
+```python
+from urllib.parse import urlparse
+from pyarallel import KeyedBreaker, KeyedLimiter, RateLimit, Retry, Skipped, parallel_map
+
+per_host = KeyedLimiter(
+    key=lambda url: urlparse(url).netloc,
+    rate=RateLimit(2, "second", burst=2),
+    max_in_flight=3,
+)
+
+breaker = KeyedBreaker(
+    key=lambda url: urlparse(url).netloc,
+    trip_on=lambda exc: getattr(getattr(exc, "response", None), "status_code", None) == 403,
+    threshold=3,
+    within=60.0,
+    cooldown=300.0,
+)
+
+result = parallel_map(
+    scrape_page,
+    urls,
+    workers=20,
+    rate_limit=per_host,
+    breaker=breaker,
+    retry=Retry.for_http(on=(httpx.HTTPStatusError, httpx.TransportError), attempts=3),
+    max_errors=50,
+)
+
+skipped_hosts = {
+    err.key for _, err in result.failures() if isinstance(err, Skipped)
+}
+```
+
+- A `429 Retry-After` from `site-a.com` pauses only `site-a.com`; healthy
+  hosts continue at full speed.
+- If a host begins refusing requests with `403`, `KeyedBreaker` marks its
+  remaining URLs `Skipped` without counting them toward `max_errors=50`.
+
 

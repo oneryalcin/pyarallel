@@ -119,7 +119,7 @@ allowance.
 ## Memory: Collected vs Streaming
 
 In-flight work is bounded by default on every API (the
-[admission window](advanced-features.md#the-admission-window)), so the
+[admission window](streaming.md#the-bounded-admission-window-window_size)), so the
 memory decision is really one question: do the *results* fit in memory?
 A collected map's result list grows to the input size — that is what
 "collected" means. When results should not accumulate at all (ETL to a
@@ -163,13 +163,12 @@ Reach for the built-in `Retry` first — it owns the concurrency layer,
 which is what makes 429 + `Retry-After` handling actually work: the
 server-mandated wait pauses the *shared limiter*, slowing the whole
 pool instead of one task. See
-[Retry](advanced-features.md#retry) and
-[server-driven backoff](advanced-features.md#server-driven-backoff-429-retry-after)
-in the feature guide.
+[Retries, Circuit Breakers & Deferral](retries-breakers-and-deferral.md)
+for `Retry.for_http()`, `KeyedBreaker`, and `Defer`.
 
 ### Composing with Tenacity
 
-For complex retry strategies (circuit breakers, custom stop conditions), use tenacity inside your function:
+Pyarallel already includes built-in per-target circuit breaking (`KeyedBreaker`) and immediate fatal-error stops (`stop_on=`). If you still need a specialized `tenacity` retry strategy (for example, custom retry-on-result predicates), it composes cleanly inside your worker function:
 
 ```python
 from tenacity import retry, stop_after_attempt, wait_exponential

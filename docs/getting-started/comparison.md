@@ -68,10 +68,13 @@ isn't a rate limit, and coordinated backoff and resume still don't
 exist. (And `httpx.HTTPTransport(retries=N)` covers connection-level
 retries only — not HTTP-status retries, not rate-limit coordination.)
 
-**Use the hand-roll when** you need exactly one of these pieces —
-tenacity alone is excellent, and for complex retry strategies (circuit
-breakers, custom stop conditions) it composes *inside* pyarallel
-workers ([how](../user-guide/best-practices.md#composing-with-tenacity)).
+**Use the hand-roll when** you need just one isolated piece — `tenacity`
+alone is excellent for a single-call retry decorator, and if you need
+custom retry-on-result rules it composes *inside* pyarallel workers
+([how](../user-guide/best-practices.md#composing-with-tenacity)). For
+per-target circuit breaking (`KeyedBreaker`), fatal-error stops (`stop_on=`),
+and coordinated 429 pacing (`Limiter` / `KeyedLimiter`), pyarallel already
+handles them out of the box.
 
 ## vs aiometer
 
