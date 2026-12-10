@@ -534,9 +534,11 @@ def _validate_limiter_key(value: object) -> KeyType:
 
 
 def _backend_key_str(key: KeyType) -> str:
+    if isinstance(key, str):
+        return f"s:{key}"
     if isinstance(key, bytes):
-        return key.decode("utf-8", errors="replace")
-    return str(key)
+        return f"b:{key.hex()}"
+    return f"i:{key}"
 
 
 class _KeyBucket:
@@ -581,6 +583,7 @@ class KeyedLimiter:
         "_backend",
         "_clock",
         "_lock",
+        "_cond",
         "_keys",
         "_rate_overrides",
     )
@@ -599,7 +602,9 @@ class KeyedLimiter:
             raise ValueError(
                 "KeyedLimiter requires at least one of rate= or max_in_flight="
             )
-        if isinstance(rate, bool):
+        if isinstance(rate, bool) or (
+            rate is not None and not isinstance(rate, (RateLimit, int, float))
+        ):
             raise TypeError(
                 f"KeyedLimiter rate must be RateLimit or float, got {rate!r}"
             )
@@ -634,6 +639,7 @@ class KeyedLimiter:
         self._backend = backend
         self._clock: Clock = clock if clock is not None else _SYSTEM_CLOCK
         self._lock = threading.Lock()
+        self._cond = threading.Condition(self._lock)
         self._keys: OrderedDict[KeyType, _KeyBucket] = OrderedDict()
         self._rate_overrides: dict[KeyType, RateLimit] = {}
 
@@ -683,7 +689,7 @@ class KeyedLimiter:
     def set_rate(self, key: KeyType, rate: RateLimit | float) -> None:
         """Update the pacing rate for *key* live (safe mid-run)."""
         _validate_limiter_key(key)
-        if isinstance(rate, bool):
+        if isinstance(rate, bool) or not isinstance(rate, (RateLimit, int, float)):
             raise TypeError(f"rate must be RateLimit or float, got {rate!r}")
         spec = RateLimit(rate) if isinstance(rate, (int, float)) else rate
         with self._lock:
@@ -773,10 +779,24 @@ class KeyedLimiter:
 
     def _release(self, key: KeyType) -> None:
         """Release one in-flight slot for *key* (safe to call from finally)."""
-        with self._lock:
+        with self._cond:
             entry = self._keys.get(key)
             if entry is not None and entry.in_flight > 0:
                 entry.in_flight -= 1
+                self._cond.notify_all()
+
+    def _wait_for_release(self, timeout: float | None = None) -> None:
+        """Wait briefly for another thread to release a ``max_in_flight`` slot."""
+        wait_for = 0.02 if timeout is None else min(max(0.0, timeout), 0.02)
+        if wait_for <= 0:
+            return
+        with self._cond:
+            self._cond.wait(timeout=wait_for)
+
+    async def _wait_for_release_async(self, max_wait: float | None = None) -> None:
+        """Yield to the event loop briefly so another coroutine can release a slot."""
+        wait_for = 0.005 if max_wait is None else min(max(0.0, max_wait), 0.005)
+        await asyncio.sleep(wait_for)
 
     def _limiter_for_key(self, key: KeyType) -> Limiter | None:
         with self._lock:

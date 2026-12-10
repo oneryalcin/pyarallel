@@ -313,3 +313,102 @@ class TestDeferAcceptance:
     def test_max_deferrals_validation(self, bad_max: Any) -> None:
         with pytest.raises(ValueError, match="max_deferrals"):
             parallel_map(lambda x: x, [1], max_deferrals=bad_max, sequential=True)
+
+
+class TestDeferColdReviewRegressions:
+    """Regressions from cold adversarial review of PR #75."""
+
+    def test_ordered_parallel_iter_with_defer_does_not_deadlock(self) -> None:
+        clock = FakeClock()
+        deferred_once = False
+
+        def work(item: int) -> int:
+            nonlocal deferred_once
+            if item == 0 and not deferred_once:
+                deferred_once = True
+                raise Defer(until=clock.now() + 2.0, reason="wait")
+            return item * 10
+
+        out = list(
+            parallel_iter(
+                work,
+                [0, 1, 2, 3],
+                workers=2,
+                window_size=2,
+                ordered=True,
+                clock=clock,
+            )
+        )
+        assert [r.value for r in out] == [0, 10, 20, 30]
+
+    def test_ordered_async_parallel_iter_with_defer_does_not_deadlock(self) -> None:
+        async def _run() -> list[int]:
+            clock = FakeClock()
+            deferred_once = False
+
+            async def work(item: int) -> int:
+                nonlocal deferred_once
+                if item == 0 and not deferred_once:
+                    deferred_once = True
+                    raise Defer(until=clock.now() + 2.0, reason="wait")
+                return item * 10
+
+            return [
+                r.value
+                async for r in async_parallel_iter(
+                    work,
+                    [0, 1, 2, 3],
+                    concurrency=2,
+                    window_size=2,
+                    ordered=True,
+                    clock=clock,
+                )
+            ]
+
+        assert asyncio.run(_run()) == [0, 10, 20, 30]
+
+    def test_ordered_iter_max_errors_with_deferred_item_terminates(self) -> None:
+        clock = FakeClock()
+
+        def work(item: int) -> int:
+            if item == 0:
+                raise Defer(until=clock.now() + 100.0, reason="slow")
+            raise ValueError("boom")
+
+        out = list(
+            parallel_iter(
+                work,
+                [0, 1, 2],
+                workers=2,
+                window_size=2,
+                ordered=True,
+                max_errors=1,
+                clock=clock,
+            )
+        )
+        # Terminates cleanly without hanging on deferred item 0
+        assert len(out) <= 2
+
+        async def _async() -> list[Any]:
+            aclock = FakeClock()
+
+            async def awork(item: int) -> int:
+                if item == 0:
+                    raise Defer(until=aclock.now() + 100.0, reason="slow")
+                raise ValueError("boom")
+
+            return [
+                r
+                async for r in async_parallel_iter(
+                    awork,
+                    [0, 1, 2],
+                    concurrency=2,
+                    window_size=2,
+                    ordered=True,
+                    max_errors=1,
+                    clock=aclock,
+                )
+            ]
+
+        aout = asyncio.run(_async())
+        assert len(aout) <= 2

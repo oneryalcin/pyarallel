@@ -384,3 +384,89 @@ class TestKeyedLimiterValidation:
                 executor="process",
                 rate_limit=KeyedLimiter(key=str, rate=1),
             )
+
+
+class TestKeyedLimiterColdReviewRegressions:
+    """Regressions from cold adversarial review of PR #75."""
+
+    def test_async_shared_bulkhead_does_not_deadlock_event_loop(self) -> None:
+        async def _run() -> tuple[list[int], list[int], int]:
+            bulkhead = Bulkhead(2)
+            active = 0
+            peak = 0
+
+            async def work(x: int) -> int:
+                nonlocal active, peak
+                active += 1
+                peak = max(peak, active)
+                await asyncio.sleep(0.01)
+                active -= 1
+                return x
+
+            r1, r2 = await asyncio.gather(
+                async_parallel_map(work, [0, 1, 2], concurrency=4, rate_limit=bulkhead),
+                async_parallel_map(
+                    work, [10, 11, 12], concurrency=4, rate_limit=bulkhead
+                ),
+            )
+            return r1.values(), r2.values(), peak
+
+        v1, v2, peak = asyncio.run(_run())
+        assert v1 == [0, 1, 2]
+        assert v2 == [10, 11, 12]
+        assert peak <= 2
+
+    def test_sequential_shared_bulkhead_waits_without_pending_crash(self) -> None:
+        bulkhead = Bulkhead(1)
+        out: list[list[int]] = []
+
+        def slow(x: int) -> int:
+            time.sleep(0.02)
+            return x
+
+        def run_bg() -> None:
+            r = parallel_map(slow, [1, 2], workers=2, rate_limit=bulkhead)
+            out.append(r.values())
+
+        t = threading.Thread(target=run_bg)
+        t.start()
+        r_seq = parallel_map(slow, [10, 11], rate_limit=bulkhead, sequential=True)
+        t.join()
+        assert r_seq.values() == [10, 11]
+        assert out == [[1, 2]]
+        assert bulkhead.in_flight("bulkhead") == 0
+
+    def test_bulkhead_works_with_fake_clock(self) -> None:
+        clock = FakeClock()
+        bh = Bulkhead(2)
+        res = parallel_map(lambda x: x * 2, [1, 2, 3], rate_limit=bh, clock=clock)
+        assert res.values() == [2, 4, 6]
+
+        async def _async() -> list[int]:
+            async def dbl(x: int) -> int:
+                return x * 2
+
+            r = await async_parallel_map(dbl, [1, 2, 3], rate_limit=bh, clock=clock)
+            return r.values()
+
+        assert asyncio.run(_async()) == [2, 4, 6]
+
+    def test_backend_keys_do_not_collide_across_types(self, tmp_path: Any) -> None:
+        with SqliteLimiterBackend(tmp_path / "types.db") as backend:
+            lim = KeyedLimiter(
+                key=lambda x: x,
+                rate=RateLimit(1, "second", burst=1),
+                backend=backend,
+            )
+            # int 1, str "1", and bytes b"1" must have distinct backend quotas
+            for k in (1, "1", b"1"):
+                adm, _ = lim._try_admit(k)
+                assert adm is True
+                lim._release(k)
+
+    def test_invalid_string_rate_rejected_with_type_error(self) -> None:
+        with pytest.raises(TypeError, match="RateLimit"):
+            KeyedLimiter(key=str, rate="10/s")  # type: ignore[arg-type]
+        lim = KeyedLimiter(key=str, rate=1)
+        with pytest.raises(TypeError, match="RateLimit"):
+            lim.set_rate("a", "10/s")  # type: ignore[arg-type]

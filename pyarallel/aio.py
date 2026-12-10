@@ -187,8 +187,14 @@ def _validate_async_clock(
             f"clock= must satisfy the Clock protocol, got {type(clock).__name__}"
         )
     if clock is not None:
+        is_clockless_keyed = (
+            isinstance(rate_limit, KeyedLimiter)
+            and rate_limit._default_rate is None
+            and not rate_limit._rate_overrides
+        )
         if (
             isinstance(rate_limit, (Limiter, KeyedLimiter))
+            and not is_clockless_keyed
             and rate_limit._clock is not clock
         ):
             raise ValueError(
@@ -600,10 +606,14 @@ async def _async_collected_map(
     ``max_errors`` cheap (abort-trigger plus one window, not thousands
     of upfront task creations).
     """
-    eff_clock = clock if clock is not None else _SYSTEM_CLOCK
+    keyed = rate_limit if isinstance(rate_limit, KeyedLimiter) else None
+    eff_clock = (
+        clock
+        if clock is not None
+        else (keyed._clock if keyed is not None else _SYSTEM_CLOCK)
+    )
     window = window_size if window_size is not None else 2 * concurrency
     semaphore = asyncio.Semaphore(concurrency)
-    keyed = rate_limit if isinstance(rate_limit, KeyedLimiter) else None
     limiter = _as_limiter(rate_limit, clock=clock)
     total = _total_if_known(items)
     source = _aiter_source(items)
@@ -624,6 +634,7 @@ async def _async_collected_map(
     item_payloads: dict[int, Any] = {}
     defer_counts: dict[int, int] = {}
     next_wake: float | None = None
+    has_in_flight_blocked = False
     completions: asyncio.Queue[
         tuple[asyncio.Task[Any] | None, int, _Outcome | None, BaseException | None]
     ] = asyncio.Queue()
@@ -874,63 +885,73 @@ async def _async_collected_map(
             drained += 1
 
     def _launch_async_item(idx: int, item: Any, kkey: KeyType | None) -> bool:
-        if breaker is not None:
-            bkey = breaker._extract_key(item)
-            allowed, is_probe = breaker._admit(bkey)
-            if not allowed:
-                if keyed is not None and kkey is not None:
-                    keyed._release(kkey)
-                results[idx] = _Failure(Skipped(_format_breaker_reason(bkey), key=bkey))
-                completions.put_nowait((None, idx, None, None))
-                _drain_completions()
-                return False
-            breaker_probe[idx] = (bkey, is_probe)
-        item_payloads[idx] = item
-        if keyed is not None and kkey is not None:
-            keyed_in_flight[idx] = kkey
-        task = asyncio.create_task(_run(item, idx, kkey))
-        in_flight[task] = idx
-        return True
+        try:
+            if breaker is not None:
+                bkey = breaker._extract_key(item)
+                allowed, is_probe = breaker._admit(bkey)
+                if not allowed:
+                    if keyed is not None and kkey is not None:
+                        keyed._release(kkey)
+                    results[idx] = _Failure(
+                        Skipped(_format_breaker_reason(bkey), key=bkey)
+                    )
+                    completions.put_nowait((None, idx, None, None))
+                    _drain_completions()
+                    return False
+                breaker_probe[idx] = (bkey, is_probe)
+            item_payloads[idx] = item
+            if keyed is not None and kkey is not None:
+                keyed_in_flight[idx] = kkey
+            task = asyncio.create_task(_run(item, idx, kkey))
+            in_flight[task] = idx
+            return True
+        except BaseException:
+            if keyed is not None and kkey is not None:
+                keyed_in_flight.pop(idx, None)
+                keyed._release(kkey)
+            raise
 
     async def _submit_next() -> bool:
         nonlocal completed, source_exhausted, buffered_count, next_wake
+        nonlocal has_in_flight_blocked
         next_wake = None
-        while True:
-            if source_exhausted and not deferred_heap and not key_queues:
-                return False
-            if run_stop.stopped:
-                halt.stop(RunStatus.CANCELLED)
-                return False
-            if deadline is not None and eff_clock.now() >= deadline:
-                halt.stop(RunStatus.TIMED_OUT)
-                return False
+        has_in_flight_blocked = False
+        if source_exhausted and not deferred_heap and not key_queues:
+            return False
+        if run_stop.stopped:
+            halt.stop(RunStatus.CANCELLED)
+            return False
+        if deadline is not None and eff_clock.now() >= deadline:
+            halt.stop(RunStatus.TIMED_OUT)
+            return False
 
-            # 1. Re-admit ready deferred items.
-            now = eff_clock.now()
-            while deferred_heap and deferred_heap[0][0] <= now:
-                _u, d_idx, d_item, _dc, _dr = heapq.heappop(deferred_heap)
-                if keyed is not None:
-                    dk = keyed._extract_key(d_item)
-                    if dk not in key_queues:
-                        adm, _del = await keyed._try_admit_async(dk)
-                        if adm:
-                            if _launch_async_item(d_idx, d_item, dk):
-                                return True
-                            if halt.stopped:
-                                return False
-                            continue
-                    key_queues.setdefault(dk, deque()).append((d_idx, d_item))
-                    buffered_count += 1
-                else:
-                    if _launch_async_item(d_idx, d_item, None):
-                        return True
-                    if halt.stopped:
-                        return False
+        # 1. Re-admit ready deferred items.
+        now = eff_clock.now()
+        while deferred_heap and deferred_heap[0][0] <= now:
+            _u, d_idx, d_item, _dc, _dr = heapq.heappop(deferred_heap)
+            if keyed is not None:
+                dk = keyed._extract_key(d_item)
+                if dk not in key_queues:
+                    adm, _del = await keyed._try_admit_async(dk)
+                    if adm:
+                        if _launch_async_item(d_idx, d_item, dk):
+                            return True
+                        if halt.stopped:
+                            return False
+                        continue
+                key_queues.setdefault(dk, deque()).append((d_idx, d_item))
+                buffered_count += 1
+            else:
+                if _launch_async_item(d_idx, d_item, None):
+                    return True
+                if halt.stopped:
+                    return False
 
-            # 2. Check queued keys in per-key FIFO order.
-            earliest_delay = math.inf
-            if keyed is not None and key_queues:
-                for kkey in list(key_queues.keys()):
+        # 2. Check queued keys ONCE per _submit_next call in per-key FIFO order.
+        earliest_delay = math.inf
+        if keyed is not None and key_queues:
+            for kkey in list(key_queues.keys()):
+                while kkey in key_queues:
                     adm, delay = await keyed._try_admit_async(kkey)
                     if adm:
                         q = key_queues[kkey]
@@ -944,20 +965,20 @@ async def _async_collected_map(
                             return True
                         if halt.stopped:
                             return False
-                        break
-                    if delay < earliest_delay:
+                        continue
+                    if math.isinf(delay):
+                        has_in_flight_blocked = True
+                    elif delay < earliest_delay:
                         earliest_delay = delay
+                    break
 
-            # 3. Pull from source while we have lookahead room.
-            if source_exhausted or (
-                keyed is not None and buffered_count >= max_buffered
-            ):
-                cands: list[float] = []
-                if deferred_heap:
-                    cands.append(deferred_heap[0][0])
-                if math.isfinite(earliest_delay):
-                    cands.append(eff_clock.now() + earliest_delay)
-                next_wake = min(cands) if cands else None
+        # 3. Pull from source while we have lookahead room (no O(K*N) rescan).
+        while not source_exhausted and (keyed is None or buffered_count < max_buffered):
+            if run_stop.stopped:
+                halt.stop(RunStatus.CANCELLED)
+                return False
+            if deadline is not None and eff_clock.now() >= deadline:
+                halt.stop(RunStatus.TIMED_OUT)
                 return False
 
             if stop_task is None:
@@ -965,13 +986,7 @@ async def _async_collected_map(
                     item = await anext(source)
                 except StopAsyncIteration:
                     source_exhausted = True
-                    cands = []
-                    if deferred_heap:
-                        cands.append(deferred_heap[0][0])
-                    if math.isfinite(earliest_delay):
-                        cands.append(eff_clock.now() + earliest_delay)
-                    next_wake = min(cands) if cands else None
-                    return False
+                    break
             else:
                 pull = asyncio.ensure_future(_pull_once(source))
                 race: set[asyncio.Task[Any]] = {pull, stop_task}
@@ -985,13 +1000,7 @@ async def _async_collected_map(
                 item = pull.result()
                 if item is _SOURCE_EXHAUSTED:
                     source_exhausted = True
-                    cands = []
-                    if deferred_heap:
-                        cands.append(deferred_heap[0][0])
-                    if math.isfinite(earliest_delay):
-                        cands.append(eff_clock.now() + earliest_delay)
-                    next_wake = min(cands) if cands else None
-                    return False
+                    break
 
             idx = len(results)
             results.append(_PENDING)
@@ -1046,7 +1055,9 @@ async def _async_collected_map(
                         if halt.stopped:
                             return False
                         continue
-                    if delay < earliest_delay:
+                    if math.isinf(delay):
+                        has_in_flight_blocked = True
+                    elif delay < earliest_delay:
                         earliest_delay = delay
                 key_queues.setdefault(kkey, deque()).append((idx, item))
                 buffered_count += 1
@@ -1057,6 +1068,14 @@ async def _async_collected_map(
             if halt.stopped:
                 return False
 
+        cands: list[float] = []
+        if deferred_heap:
+            cands.append(deferred_heap[0][0])
+        if math.isfinite(earliest_delay):
+            cands.append(eff_clock.now() + earliest_delay)
+        next_wake = min(cands) if cands else None
+        return False
+
     async def _drive() -> None:
         while True:
             while not halt.stopped and len(in_flight) < window and await _submit_next():
@@ -1066,6 +1085,17 @@ async def _async_collected_map(
             if not in_flight:
                 if not deferred_heap and not key_queues:
                     break
+                if has_in_flight_blocked and keyed is not None:
+                    rem_budget = (
+                        max(0.0, deadline - eff_clock.now())
+                        if deadline is not None
+                        else None
+                    )
+                    if rem_budget is not None and rem_budget <= 0:
+                        halt.stop(RunStatus.TIMED_OUT)
+                        break
+                    await keyed._wait_for_release_async(rem_budget)
+                    continue
                 if next_wake is not None:
                     if deadline is not None and next_wake > deadline:
                         halt.stop(RunStatus.TIMED_OUT)
@@ -1366,10 +1396,14 @@ async def async_parallel_iter[T, R](
     _validate_stop_on(stop_on)
     _validate_async_clock(clock, retry, rate_limit)
 
-    eff_clock = clock if clock is not None else _SYSTEM_CLOCK
+    keyed = rate_limit if isinstance(rate_limit, KeyedLimiter) else None
+    eff_clock = (
+        clock
+        if clock is not None
+        else (keyed._clock if keyed is not None else _SYSTEM_CLOCK)
+    )
     window = window_size if window_size is not None else 2 * concurrency
     semaphore = asyncio.Semaphore(concurrency)
-    keyed = rate_limit if isinstance(rate_limit, KeyedLimiter) else None
     limiter = _as_limiter(rate_limit, clock=clock)
     run_stop = StopToken()
     run_ctx = RunContext(limiter=limiter, token=run_stop)
@@ -1415,6 +1449,7 @@ async def async_parallel_iter[T, R](
     item_payloads: dict[int, Any] = {}
     defer_counts: dict[int, int] = {}
     next_wake: float | None = None
+    has_in_flight_blocked = False
     next_yield = 0
 
     _EXHAUSTED: Any = object()
@@ -1433,18 +1468,20 @@ async def async_parallel_iter[T, R](
         in_flight[asyncio.create_task(_run(item, kkey))] = idx
 
     async def _admit_ready() -> None:
-        nonlocal buffered_count, next_wake
+        nonlocal buffered_count, next_wake, has_in_flight_blocked
         next_wake = None
+        has_in_flight_blocked = False
         if halt.stopped or run_stop.stopped:
             return
         if max_errors is not None and failures >= max_errors:
             return
         now = eff_clock.now()
-        while (
-            deferred_heap
-            and deferred_heap[0][0] <= now
-            and len(in_flight) + len(buffered) < window
-        ):
+        while deferred_heap and deferred_heap[0][0] <= now and len(in_flight) < window:
+            can_slot = len(in_flight) + len(buffered) < window or (
+                ordered and next_yield not in buffered
+            )
+            if not can_slot:
+                break
             _u, d_idx, d_item, _dc, _dr = heapq.heappop(deferred_heap)
             if keyed is not None:
                 dk = keyed._extract_key(d_item)
@@ -1460,7 +1497,12 @@ async def async_parallel_iter[T, R](
 
         earliest_delay = math.inf
         if keyed is not None and key_queues:
-            while len(in_flight) + len(buffered) < window and key_queues:
+            while len(in_flight) < window and key_queues:
+                can_slot = len(in_flight) + len(buffered) < window or (
+                    ordered and next_yield not in buffered
+                )
+                if not can_slot:
+                    break
                 launched_any = False
                 earliest_delay = math.inf
                 for kkey in list(key_queues.keys()):
@@ -1476,7 +1518,9 @@ async def async_parallel_iter[T, R](
                         _launch_iter_task(q_idx, q_item, kkey)
                         launched_any = True
                         break
-                    if delay < earliest_delay:
+                    if math.isinf(delay):
+                        has_in_flight_blocked = True
+                    elif delay < earliest_delay:
                         earliest_delay = delay
                 if not launched_any:
                     break
@@ -1549,12 +1593,27 @@ async def async_parallel_iter[T, R](
         _maybe_start_pull()
         while in_flight or pull is not None or deferred_heap or key_queues:
             if not in_flight and pull is None:
+                if (
+                    halt.stopped
+                    or run_stop.stopped
+                    or (max_errors is not None and failures >= max_errors)
+                ):
+                    if ordered:
+                        while next_yield in buffered:
+                            ordered_result = buffered.pop(next_yield)
+                            next_yield += 1
+                            yield ordered_result
+                            if _yield_ends_stream(ordered_result):
+                                return
+                    break
                 await _admit_ready()
                 _maybe_start_pull()
                 if not in_flight and pull is None:
                     if not deferred_heap and not key_queues:
                         break
-                    if next_wake is not None:
+                    if has_in_flight_blocked and keyed is not None:
+                        await keyed._wait_for_release_async(0.005)
+                    elif next_wake is not None:
                         sleep_for = max(0.0, next_wake - eff_clock.now())
                         if sleep_for > 0:
                             await eff_clock.asleep(sleep_for)
