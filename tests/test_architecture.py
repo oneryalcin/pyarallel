@@ -78,8 +78,10 @@ _SYNC_ONLY_OPTIONS = {
     "worker_init",
     "workers",
 }
+# interrupt="stop" installs a sync SIGINT handler; async uses event-loop cancellation.
+_SYNC_ONLY_COLLECTED_OPTIONS = _SYNC_ONLY_OPTIONS | {"interrupt"}
 _ASYNC_ONLY_OPTIONS = {"concurrency", "task_timeout"}
-_SYNC_ONLY_DECORATOR_OPTIONS = {"executor", "workers"}
+_SYNC_ONLY_DECORATOR_OPTIONS = {"executor", "interrupt", "workers"}
 
 
 def _iter_package_modules() -> list[tuple[str, Path]]:
@@ -234,14 +236,14 @@ def test_run_module_has_no_io_or_runtime_imports() -> None:
             "map",
             pyarallel.parallel_map,
             pyarallel.async_parallel_map,
-            _SYNC_ONLY_OPTIONS,
+            _SYNC_ONLY_COLLECTED_OPTIONS,
             _ASYNC_ONLY_OPTIONS,
         ),
         (
             "starmap",
             pyarallel.parallel_starmap,
             pyarallel.async_parallel_starmap,
-            _SYNC_ONLY_OPTIONS,
+            _SYNC_ONLY_COLLECTED_OPTIONS,
             _ASYNC_ONLY_OPTIONS,
         ),
         (
@@ -305,20 +307,35 @@ def _typeddict_keys(td: type) -> set[str]:
 
 
 @pytest.mark.parametrize(
-    ("name", "sync_td", "async_td"),
+    ("name", "sync_td", "async_td", "sync_only"),
     [
-        ("MapOptions", core.SyncMapOptions, aio.AsyncMapOptions),
-        ("StarmapOptions", core.SyncStarmapOptions, aio.AsyncStarmapOptions),
-        ("StreamOptions", core.SyncStreamOptions, aio.AsyncStreamOptions),
+        (
+            "MapOptions",
+            core.SyncMapOptions,
+            aio.AsyncMapOptions,
+            _SYNC_ONLY_COLLECTED_OPTIONS,
+        ),
+        (
+            "StarmapOptions",
+            core.SyncStarmapOptions,
+            aio.AsyncStarmapOptions,
+            _SYNC_ONLY_COLLECTED_OPTIONS,
+        ),
+        (
+            "StreamOptions",
+            core.SyncStreamOptions,
+            aio.AsyncStreamOptions,
+            _SYNC_ONLY_OPTIONS,
+        ),
     ],
 )
 def test_sync_async_typeddict_option_parity(
-    name: str, sync_td: type, async_td: type
+    name: str, sync_td: type, async_td: type, sync_only: set[str]
 ) -> None:
     """Decorator per-call TypedDict option surfaces must stay in lockstep."""
     sync_keys = _typeddict_keys(sync_td)
     async_keys = _typeddict_keys(async_td)
-    assert sync_keys - async_keys == _SYNC_ONLY_OPTIONS, (
+    assert sync_keys - async_keys == sync_only, (
         f"{name}: unexpected sync-only TypedDict option drift"
     )
     assert async_keys - sync_keys == _ASYNC_ONLY_OPTIONS, (

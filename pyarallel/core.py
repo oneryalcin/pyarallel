@@ -15,11 +15,13 @@ both historical drift bugs happened by forgetting exactly that.
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import functools
 import os
 import pickle
 import queue
+import signal
 import sys
 import threading
 import time
@@ -68,6 +70,7 @@ from .result import (
 from .stop import StopToken
 
 ExecutorType = Literal["thread", "process", "interpreter"]
+InterruptMode = Literal["raise", "stop"]
 
 
 class SyncMapOptions(TypedDict, total=False):
@@ -91,6 +94,8 @@ class SyncMapOptions(TypedDict, total=False):
     checkpoint_version: str | int | bytes | tuple[str | int | bytes, ...] | None
     max_errors: int | None
     stop: StopToken | None
+    drain: float | None
+    interrupt: InterruptMode
     sequential: bool | None
     worker_init: Callable[[], None] | None
     max_tasks_per_worker: int | None
@@ -108,6 +113,8 @@ class SyncStarmapOptions(TypedDict, total=False):
     window_size: int | None
     retry: Retry | None
     item_key: Callable[[tuple[Any, ...]], str | int | bytes] | None
+    drain: float | None
+    interrupt: InterruptMode
     sequential: bool | None
     worker_init: Callable[[], None] | None
     max_tasks_per_worker: int | None
@@ -238,6 +245,57 @@ def _validate_common(
         raise ValueError(
             f'executor must be "thread", "process", or "interpreter", got {executor!r}'
         )
+
+
+def _validate_interrupt(interrupt: str) -> None:
+    if interrupt not in ("raise", "stop"):
+        raise ValueError(f'interrupt must be "raise" or "stop", got {interrupt!r}')
+
+
+@contextlib.contextmanager
+def _interrupt_context(
+    stop: StopToken | None, interrupt: InterruptMode
+) -> Iterator[StopToken | None]:
+    """Install a scoped SIGINT handler for ``interrupt="stop"`` on the main thread.
+
+    First SIGINT stops the run cooperatively; second SIGINT restores the
+    previous handler and raises ``KeyboardInterrupt`` immediately. Off the
+    main thread, falls back to ``interrupt="raise"`` (Python only delivers
+    signals to the main thread).
+    """
+    if interrupt != "stop" or threading.current_thread() is not threading.main_thread():
+        yield stop
+        return
+
+    effective = StopToken()
+    unregister = stop._register(effective.stop) if stop is not None else None
+    triggered = False
+    restored = False
+    prev_handler = signal.getsignal(signal.SIGINT)
+
+    def _handle_sigint(signum: int, frame: Any) -> None:
+        nonlocal triggered, restored
+        if not triggered:
+            triggered = True
+            # Set the Event directly without acquiring _lock: sync runs never
+            # register callbacks on `effective`, and avoiding the lock makes
+            # the handler re-entrancy safe if SIGINT lands mid-callback.
+            effective._event.set()
+            return
+        if not restored:
+            restored = True
+            signal.signal(signal.SIGINT, prev_handler)
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGINT, _handle_sigint)
+    try:
+        yield effective
+    finally:
+        if not restored:
+            restored = True
+            signal.signal(signal.SIGINT, prev_handler)
+        if unregister is not None:
+            unregister()
 
 
 def _validate_worker_options(
@@ -469,6 +527,8 @@ def parallel_map[T, R](
     checkpoint_version: str | int | bytes | tuple[str | int | bytes, ...] | None = None,
     max_errors: int | None = None,
     stop: StopToken | None = None,
+    drain: float | None = None,
+    interrupt: InterruptMode = "raise",
     sequential: bool = False,
     worker_init: Callable[[], None] | None = None,
     max_tasks_per_worker: int | None = None,
@@ -583,6 +643,8 @@ def parallel_map[T, R](
     """
     _validate_common(workers, executor, window_size, timeout)
     _validate_max_errors(max_errors)
+    _validate_timeout(drain, "drain")
+    _validate_interrupt(interrupt)
     if not sequential:
         # Debug mode ignores the pool entirely — a process-configured call
         # with a local worker_init must still be one flag away from inline.
@@ -592,44 +654,46 @@ def parallel_map[T, R](
     if checkpoint_key is not None and checkpoint is None:
         raise ValueError("checkpoint_key requires checkpoint= to be set")
 
-    if sequential:
-        return _sequential_collected_map(
+    with _interrupt_context(stop, interrupt) as effective_stop:
+        if sequential:
+            return _sequential_collected_map(
+                fn,
+                items,
+                rate_limit=rate_limit,
+                timeout=timeout,
+                on_progress=on_progress,
+                on_result=on_result,
+                retry=retry,
+                item_key=item_key,
+                checkpoint=checkpoint,
+                checkpoint_key=checkpoint_key,
+                checkpoint_version=checkpoint_version,
+                max_errors=max_errors,
+                stop=effective_stop,
+                worker_init=worker_init,
+            )
+
+        return _collected_map(
             fn,
             items,
+            workers=workers,
+            executor=executor,
             rate_limit=rate_limit,
             timeout=timeout,
             on_progress=on_progress,
             on_result=on_result,
+            window_size=window_size,
             retry=retry,
             item_key=item_key,
             checkpoint=checkpoint,
             checkpoint_key=checkpoint_key,
             checkpoint_version=checkpoint_version,
             max_errors=max_errors,
-            stop=stop,
+            stop=effective_stop,
+            drain=drain,
             worker_init=worker_init,
+            max_tasks_per_worker=max_tasks_per_worker,
         )
-
-    return _collected_map(
-        fn,
-        items,
-        workers=workers,
-        executor=executor,
-        rate_limit=rate_limit,
-        timeout=timeout,
-        on_progress=on_progress,
-        on_result=on_result,
-        window_size=window_size,
-        retry=retry,
-        item_key=item_key,
-        checkpoint=checkpoint,
-        checkpoint_key=checkpoint_key,
-        checkpoint_version=checkpoint_version,
-        max_errors=max_errors,
-        stop=stop,
-        worker_init=worker_init,
-        max_tasks_per_worker=max_tasks_per_worker,
-    )
 
 
 def _collected_map(
@@ -650,6 +714,7 @@ def _collected_map(
     checkpoint_version: Any = None,
     max_errors: int | None,
     stop: StopToken | None = None,
+    drain: float | None = None,
     worker_init: Callable[[], None] | None = None,
     max_tasks_per_worker: int | None = None,
 ) -> ParallelResult[Any]:
@@ -740,6 +805,8 @@ def _collected_map(
             submitted = future_by_idx.pop(idx)
             in_flight.pop(submitted, None)
             _absorb_payload(outcome, infrastructure_error, idx)
+            return
+        if future.cancelled() or future not in in_flight:
             return
         future_by_idx.pop(idx, None)
         in_flight.pop(future, None)
@@ -996,24 +1063,45 @@ def _collected_map(
         # or infinite input must not be consumed after the run has stopped.
         # Sized inputs get one placeholder per unseen item (by count);
         # unsized inputs yield a shorter result — documented.
+        unstarted_indices: list[int] = []
+        if halt.stopped:
+            _drain_completions()
+            if drain is not None and in_flight:
+                # Cancel queued (not-yet-started) futures immediately; let
+                # already-running items finish within the bounded drain window
+                # so their real outcomes land in results and the checkpoint.
+                for future in list(in_flight):
+                    if future.cancel():
+                        idx = in_flight.pop(future)
+                        future_by_idx.pop(idx, None)
+                        unstarted_indices.append(idx)
+                drain_deadline = time.monotonic() + drain
+                while in_flight:
+                    remaining = drain_deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    try:
+                        event = completions.get(timeout=min(remaining, 0.05))
+                    except queue.Empty:
+                        continue
+                    _consume_completion(event)
+                    _drain_completions()
+            else:
+                for future in in_flight:
+                    future.cancel()
+
+        unresolved = list(in_flight.values()) + unstarted_indices
         if halt.timed_out:
             assert timeout is not None
-            _drain_completions()
-            for future in in_flight:
-                future.cancel()
-            _mark_timeout_indices(results, in_flight.values(), timeout)
+            _mark_timeout_indices(results, unresolved, timeout)
             if total is not None:
                 for idx in range(len(results), total):
                     results.append(_timeout_failure(timeout, idx))
                     meta.append((0, 0.0))
                     keys.append(None)
         elif halt.aborted:
-            # Salvage completions that raced the stop, drop the rest.
-            _drain_completions()
-            for future in in_flight:
-                future.cancel()
             reason = f"aborted after {failures} failures (max_errors={max_errors})"
-            for idx in in_flight.values():
+            for idx in unresolved:
                 if results[idx] is _PENDING:
                     results[idx] = _Failure(Aborted(reason))
             if total is not None:
@@ -1022,16 +1110,8 @@ def _collected_map(
                 meta.extend((0, 0.0) for _ in range(pad))
                 keys.extend(None for _ in range(pad))
         elif halt.cancelled:
-            # Same salvage as abort: keep completions that raced the
-            # stop, mark everything unresolved Cancelled. Running
-            # threads cannot be killed — they finish in the background
-            # (their slots still read Cancelled: the RESULT was not
-            # delivered to this run).
-            _drain_completions()
-            for future in in_flight:
-                future.cancel()
             reason = "cancelled by StopToken"
-            for idx in in_flight.values():
+            for idx in unresolved:
                 if results[idx] is _PENDING:
                     results[idx] = _Failure(Cancelled(reason))
             if total is not None:
@@ -1040,14 +1120,14 @@ def _collected_map(
                 meta.extend((0, 0.0) for _ in range(pad))
                 keys.extend(None for _ in range(pad))
     finally:
-        # Every stop — timeout, abort, or an escaping driver error
-        # (source iterator, checkpoint write, progress callback) —
-        # cancels queued work and returns promptly. Running tasks cannot
-        # be interrupted and may complete in the background; waiting for
-        # them instead was tried and rejected (Round 2): a single hung
-        # task would block the error from ever surfacing.
+        # Every stop — timeout, abort, or an escaping driver error — cancels
+        # queued work. Without drain= (or if tasks hung past drain=, or an
+        # exception is escaping), return promptly without waiting on workers.
         stopped = halt.stopped or sys.exc_info()[0] is not None
-        pool.shutdown(wait=not stopped, cancel_futures=stopped)
+        wait_for_pool = (not stopped) or (
+            drain is not None and not in_flight and sys.exc_info()[0] is None
+        )
+        pool.shutdown(wait=wait_for_pool, cancel_futures=stopped)
         if store is not None:
             store.close()
 
@@ -1277,6 +1357,8 @@ def parallel_starmap[R](
     window_size: int | None = None,
     retry: Retry | None = None,
     item_key: Callable[[tuple[Any, ...]], str | int | bytes] | None = None,
+    drain: float | None = None,
+    interrupt: InterruptMode = "raise",
     sequential: bool = False,
     worker_init: Callable[[], None] | None = None,
     max_tasks_per_worker: int | None = None,
@@ -1315,6 +1397,8 @@ def parallel_starmap[R](
                 window_size=window_size,
                 retry=retry,
                 item_key=item_key,
+                drain=drain,
+                interrupt=interrupt,
                 sequential=sequential,
                 worker_init=worker_init,
                 max_tasks_per_worker=max_tasks_per_worker,
@@ -1336,6 +1420,8 @@ def parallel_starmap[R](
         window_size=window_size,
         retry=retry,
         item_key=item_key,
+        drain=drain,
+        interrupt=interrupt,
         sequential=sequential,
         worker_init=worker_init,
         max_tasks_per_worker=max_tasks_per_worker,
