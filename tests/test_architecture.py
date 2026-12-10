@@ -412,6 +412,79 @@ def test_every_public_export_has_docstring() -> None:
     assert not missing, f"Public export(s) missing own docstrings: {missing}"
 
 
+# Per-function/method LOC ratchet: any new function or method in pyarallel/
+# must stay <= 200 LOC, and existing driver monoliths have explicit ceilings
+# so future PRs can only shrink them, never silently stack more complexity.
+_DEFAULT_MAX_FUNC_LOC = 200
+_LEGACY_FUNC_LOC_CEILINGS: dict[tuple[str, str], int] = {
+    ("core", "parallel_map"): 215,
+    ("core", "_collected_map"): 705,
+    ("core", "_sequential_collected_map"): 390,
+    ("core", "parallel_iter"): 445,
+    ("aio", "_async_execute_outcome"): 215,
+    ("aio", "_async_collected_map"): 665,
+    ("aio", "async_parallel_iter"): 415,
+}
+
+
+def _check_function_sizes(
+    mod_name: str,
+    source: str,
+    ceilings: dict[tuple[str, str], int],
+    *,
+    filename: str = "<probe>",
+) -> tuple[list[str], set[tuple[str, str]]]:
+    tree = ast.parse(source, filename=filename)
+    violations: list[str] = []
+    seen_legacy: set[tuple[str, str]] = set()
+
+    def _visit(nodes: list[ast.stmt], prefix: str = "") -> None:
+        for node in nodes:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                assert node.end_lineno is not None
+                qual = f"{prefix}{node.name}"
+                loc = node.end_lineno - node.lineno + 1
+                key = (mod_name, qual)
+                if key in ceilings:
+                    seen_legacy.add(key)
+                limit = ceilings.get(key, _DEFAULT_MAX_FUNC_LOC)
+                if loc > limit:
+                    violations.append(f"{mod_name}.{qual}: {loc} LOC (limit {limit})")
+            elif isinstance(node, ast.ClassDef):
+                _visit(node.body, prefix=f"{prefix}{node.name}.")
+
+    _visit(tree.body)
+    return violations, seen_legacy
+
+
+def test_function_size_ratchet() -> None:
+    """Prevent silent function- and method-size bloat across pyarallel/."""
+    violations: list[str] = []
+    seen_legacy: set[tuple[str, str]] = set()
+    for mod_name, path in _iter_package_modules():
+        v, s = _check_function_sizes(
+            mod_name, path.read_text(), _LEGACY_FUNC_LOC_CEILINGS, filename=str(path)
+        )
+        violations.extend(v)
+        seen_legacy.update(s)
+    stale = sorted(set(_LEGACY_FUNC_LOC_CEILINGS) - seen_legacy)
+    assert not stale, f"Stale _LEGACY_FUNC_LOC_CEILINGS entries: {stale}"
+    assert not violations, (
+        "Function(s) exceeded LOC ratchet — extract helpers instead of stacking:\n"
+        + "\n".join(f"  - {v}" for v in violations)
+    )
+
+
+def test_function_size_ratchet_catches_oversized_function_and_method() -> None:
+    """Meta-test: prove the ratchet flags both top-level functions and class methods."""
+    big_fn = "def huge():\n" + "    x = 1\n" * 205
+    big_method = "class C:\n    def huge(self):\n" + "        x = 1\n" * 205
+    v_fn, _ = _check_function_sizes("m", big_fn, {})
+    v_method, _ = _check_function_sizes("m", big_method, {})
+    assert any("m.huge" in v for v in v_fn)
+    assert any("m.C.huge" in v for v in v_method)
+
+
 # --- Meta-tests: prove the guardrails catch the violations they claim -------
 
 

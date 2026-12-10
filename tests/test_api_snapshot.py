@@ -31,52 +31,62 @@ def _stable(sig: str) -> str:
     return _ADDR.sub("<sentinel>", sig)
 
 
+def _render_export(qual: str, obj: object, lines: list[str]) -> None:
+    """Render one public export into canonical snapshot lines."""
+    if inspect.isclass(obj):
+        if issubclass(obj, enum.Enum):
+            members = ", ".join(m.name for m in obj)
+            lines.append(f"{qual} (enum): {members}")
+        elif issubclass(obj, BaseException):
+            lines.append(
+                f"{qual} (exception, bases: "
+                f"{', '.join(b.__name__ for b in obj.__bases__)})"
+            )
+        else:
+            # Constructor signature IS public surface (v0.10 review:
+            # omitting it let a breaking Retry(...) change pass CI).
+            try:
+                ctor = _stable(str(inspect.signature(obj)))
+            except (TypeError, ValueError):
+                ctor = "(...)"
+            lines.append(f"{qual} (class){ctor}")
+            for attr in sorted(vars(obj)):
+                if attr.startswith("_"):
+                    continue
+                member = inspect.getattr_static(obj, attr)
+                if isinstance(member, property):
+                    lines.append(f"  {qual}.{attr} (property)")
+                elif callable(member) or isinstance(
+                    member, (classmethod, staticmethod)
+                ):
+                    fn = getattr(obj, attr)
+                    try:
+                        sig = _stable(str(inspect.signature(fn)))
+                    except (TypeError, ValueError):
+                        sig = "(...)"
+                    lines.append(f"  {qual}.{attr}{sig}")
+                else:
+                    lines.append(f"  {qual}.{attr} (attribute)")
+    elif callable(obj):
+        try:
+            sig = _stable(str(inspect.signature(obj)))
+        except (TypeError, ValueError):
+            sig = "(...)"
+        lines.append(f"{qual}{sig}")
+    else:
+        lines.append(f"{qual} = {obj!r}")
+
+
 def render_api() -> str:
     lines: list[str] = []
     for name in sorted(pyarallel.__all__):
-        obj = getattr(pyarallel, name)
-        if inspect.isclass(obj):
-            if issubclass(obj, enum.Enum):
-                members = ", ".join(m.name for m in obj)
-                lines.append(f"{name} (enum): {members}")
-            elif issubclass(obj, BaseException):
-                lines.append(
-                    f"{name} (exception, bases: "
-                    f"{', '.join(b.__name__ for b in obj.__bases__)})"
-                )
-            else:
-                # Constructor signature IS public surface (v0.10 review:
-                # omitting it let a breaking Retry(...) change pass CI).
-                try:
-                    ctor = _stable(str(inspect.signature(obj)))
-                except (TypeError, ValueError):
-                    ctor = "(...)"
-                lines.append(f"{name} (class){ctor}")
-                for attr in sorted(vars(obj)):
-                    if attr.startswith("_"):
-                        continue
-                    member = inspect.getattr_static(obj, attr)
-                    if isinstance(member, property):
-                        lines.append(f"  {name}.{attr} (property)")
-                    elif callable(member) or isinstance(
-                        member, (classmethod, staticmethod)
-                    ):
-                        fn = getattr(obj, attr)
-                        try:
-                            sig = _stable(str(inspect.signature(fn)))
-                        except (TypeError, ValueError):
-                            sig = "(...)"
-                        lines.append(f"  {name}.{attr}{sig}")
-                    else:
-                        lines.append(f"  {name}.{attr} (attribute)")
-        elif callable(obj):
-            try:
-                sig = _stable(str(inspect.signature(obj)))
-            except (TypeError, ValueError):
-                sig = "(...)"
-            lines.append(f"{name}{sig}")
-        else:
-            lines.append(f"{name} = {obj!r}")
+        _render_export(name, getattr(pyarallel, name), lines)
+
+    # Public testing helpers (pyarallel.testing) are contract-gated too.
+    import pyarallel.testing as _testing
+
+    for name in sorted(_testing.__all__):
+        _render_export(f"testing.{name}", getattr(_testing, name), lines)
 
     # The decorator per-call option surfaces are documented API too —
     # the TypedDicts aren't in __all__ but their keys are the contract

@@ -47,10 +47,11 @@ from ._procexec import (
 )
 from ._run import (
     StopOn,
-    _mark_timeout_indices,
+    _fill_collected_aftermath,
     _matches_stop_on,
     _progress_total,
     _RunStop,
+    _stop_outcome_error,
     _timeout_failure,
     _total_if_known,
     _validate_max_deferrals,
@@ -67,10 +68,7 @@ from .policies import RateLimit, Retry
 from .result import (
     _MISSING,
     _PENDING,
-    Aborted,
-    Cancelled,
     Defer,
-    Deferred,
     ItemResult,
     ParallelResult,
     RunStatus,
@@ -161,14 +159,6 @@ class SyncStreamOptions(TypedDict, total=False):
     sequential: bool | None
     worker_init: Callable[[], None] | None
     max_tasks_per_worker: int | None
-
-
-def _stop_outcome_error(halt: _RunStop | None, msg: str) -> Exception:
-    if halt is not None and halt.aborted:
-        return Aborted(msg)
-    if halt is not None and halt.timed_out:
-        return TimeoutError(msg)
-    return Cancelled(msg)
 
 
 def _execute_outcome(
@@ -390,9 +380,9 @@ def _interrupt_context(
         nonlocal triggered, restored
         if not triggered:
             triggered = True
-            # Set the Event directly without acquiring _lock: sync runs never
-            # register callbacks on `effective`, and avoiding the lock makes
-            # the handler re-entrancy safe if SIGINT lands mid-callback.
+            # Set the Event directly without acquiring _lock: re-entrancy safe
+            # if SIGINT lands mid-callback. _collected_map uses sigint_stop=True
+            # to keep a 0.1s wait slice so this direct _event.set() is observed.
             effective._event.set()
             return
         if not restored:
@@ -895,6 +885,7 @@ def parallel_map[T, R](
             stop=effective_stop,
             caller_stop=stop,
             drain=drain,
+            sigint_stop=interrupt == "stop",
             breaker=breaker,
             clock=clock,
             max_deferrals=max_deferrals,
@@ -924,6 +915,7 @@ def _collected_map(
     stop: StopToken | None = None,
     caller_stop: StopToken | None = None,
     drain: float | None = None,
+    sigint_stop: bool = False,
     breaker: KeyedBreaker | None = None,
     clock: Clock | None = None,
     max_deferrals: int = 12,
@@ -997,6 +989,7 @@ def _collected_map(
     completions: queue.Queue[
         tuple[Future[_Outcome] | None, int, _Outcome | None, BaseException | None]
     ] = queue.Queue()
+    unregister_stop: Callable[[], None] | None = None
     future_by_idx: dict[int, Future[_Outcome]] = {}
     publication = threading.Condition()
     published: set[Future[_Outcome]] = set()
@@ -1034,8 +1027,11 @@ def _collected_map(
     ) -> None:
         nonlocal completed
         future, idx, outcome, infrastructure_error = event
+        if idx < 0:
+            # Stop wakeup sentinel from run_stop._register.
+            return
         if future is None and outcome is None and infrastructure_error is None:
-            # Checkpoint hit.
+            # Inline resolution (checkpoint hit or KeyedBreaker skip).
             completed += 1
             _report_result(idx)
             _report()
@@ -1430,6 +1426,9 @@ def _collected_map(
     # the loop fills unresolved slots according to the stop reason and
     # never touches the source again (no-drain).
     try:
+        unregister_stop = run_stop._register(
+            lambda: completions.put((None, -1, None, None))
+        )
         while True:
             # Stop first, then deadline — an already-stopped token or
             # already-expired timeout must not admit any work at all.
@@ -1444,10 +1443,13 @@ def _collected_map(
                     break
                 if sweep_mid_fill:
                     _drain_completions()
-            # A mid-fill abort must stop here — falling through to the
-            # blocking wait would delay the abort by a task completion
-            # (or repackage it as a timeout if the deadline fires first).
+            # A mid-fill abort or StopToken stop must stop here — falling
+            # through to the blocking wait would delay the stop or risk a lost
+            # wakeup if _drain_completions() already consumed the stop sentinel.
             if halt.stopped:
+                break
+            if run_stop.stopped:
+                halt.stop(RunStatus.CANCELLED)
                 break
             if not in_flight:
                 if not deferred_heap and not key_queues:
@@ -1476,9 +1478,10 @@ def _collected_map(
                         else:
                             eff_clock.sleep(sleep_for)
                 continue
-            # The completion wait is sliced when a StopToken is present
-            # (~100ms cancel latency); without one it blocks exactly as
-            # before, bounded only by the deadline.
+            # Block on completions with zero polling; run_stop._register wakes
+            # completions immediately on any stop. Only slice at 0.1s when
+            # interrupt="stop" is active because _handle_sigint sets _event
+            # directly (lock-free) without invoking callbacks.
             event: (
                 tuple[
                     Future[_Outcome] | None,
@@ -1489,6 +1492,9 @@ def _collected_map(
                 | None
             ) = None
             while True:
+                if run_stop.stopped:
+                    halt.stop(RunStatus.CANCELLED)
+                    break
                 wait_timeout: float | None = None
                 if deadline is not None and eff_clock is _SYSTEM_CLOCK:
                     wait_timeout = max(0.0, deadline - eff_clock.now())
@@ -1497,12 +1503,15 @@ def _collected_map(
                     wait_timeout = (
                         wake_in if wait_timeout is None else min(wait_timeout, wake_in)
                     )
-                wait_timeout = 0.1 if wait_timeout is None else min(wait_timeout, 0.1)
+                if sigint_stop:
+                    wait_timeout = (
+                        0.1 if wait_timeout is None else min(wait_timeout, 0.1)
+                    )
                 try:
                     event = completions.get(timeout=wait_timeout)
                 except queue.Empty:
                     event = None
-                if event is not None:
+                if event is not None and event[1] >= 0:
                     break
                 if run_stop.stopped:
                     halt.stop(RunStatus.CANCELLED)
@@ -1512,7 +1521,7 @@ def _collected_map(
                     break
                 if next_wake is not None and eff_clock.now() >= next_wake:
                     break
-            if event is not None:
+            if event is not None and event[1] >= 0:
                 _consume_completion(event)
                 _drain_completions()
             if halt.stopped:
@@ -1549,46 +1558,22 @@ def _collected_map(
                 for future in in_flight:
                     future.cancel()
 
-        for d_until, d_idx, _d_item, _dcount, d_reason in deferred_heap:
-            if results[d_idx] is _PENDING:
-                results[d_idx] = _Failure(Deferred(d_until, d_reason))
-        for q in key_queues.values():
-            for q_idx, _q_item in q:
-                unstarted_indices.append(q_idx)
-        unresolved = list(in_flight.values()) + unstarted_indices
-        if halt.timed_out:
-            assert timeout is not None
-            _mark_timeout_indices(results, unresolved, timeout)
-            if total is not None:
-                for idx in range(len(results), total):
-                    results.append(_timeout_failure(timeout, idx))
-                    meta.append((0, 0.0))
-                    keys.append(None)
-        elif halt.aborted:
-            reason = (
-                f"aborted by stop_on ({type(halt.error).__name__})"
-                if halt.error is not None
-                else f"aborted after {failures} failures (max_errors={max_errors})"
-            )
-            for idx in unresolved:
-                if results[idx] is _PENDING:
-                    results[idx] = _Failure(Aborted(reason))
-            if total is not None:
-                pad = total - len(results)
-                results.extend(_Failure(Aborted(reason)) for _ in range(pad))
-                meta.extend((0, 0.0) for _ in range(pad))
-                keys.extend(None for _ in range(pad))
-        elif halt.cancelled:
-            reason = "cancelled by StopToken"
-            for idx in unresolved:
-                if results[idx] is _PENDING:
-                    results[idx] = _Failure(Cancelled(reason))
-            if total is not None:
-                pad = total - len(results)
-                results.extend(_Failure(Cancelled(reason)) for _ in range(pad))
-                meta.extend((0, 0.0) for _ in range(pad))
-                keys.extend(None for _ in range(pad))
+        _fill_collected_aftermath(
+            results,
+            meta,
+            keys,
+            halt=halt,
+            timeout=timeout,
+            total=total,
+            failures=failures,
+            max_errors=max_errors,
+            unresolved=list(in_flight.values()) + unstarted_indices,
+            deferred_heap=deferred_heap,
+            key_queues=key_queues.values(),
+        )
     finally:
+        if unregister_stop is not None:
+            unregister_stop()
         if keyed is not None and keyed_in_flight:
             for kkey_rem in list(keyed_in_flight.values()):
                 keyed._release(kkey_rem)
@@ -1982,43 +1967,19 @@ def _sequential_collected_map(
 
         # Same no-drain policy as the windowed engine: never touch the
         # source after the stop.
-        for d_until, d_idx, _d_item, _dc, d_reason in deferred_heap:
-            if results[d_idx] is _PENDING:
-                results[d_idx] = _Failure(Deferred(d_until, d_reason))
-        seq_unstarted = [q_idx for q in key_queues.values() for q_idx, _ in q]
-        if halt.timed_out:
-            assert timeout is not None
-            _mark_timeout_indices(results, seq_unstarted, timeout)
-            if total is not None:
-                for idx in range(len(results), total):
-                    results.append(_timeout_failure(timeout, idx))
-                    meta.append((0, 0.0))
-                    keys.append(None)
-        elif halt.cancelled:
-            for q_idx in seq_unstarted:
-                if results[q_idx] is _PENDING:
-                    results[q_idx] = _Failure(Cancelled("cancelled by StopToken"))
-            if total is not None:
-                pad = total - len(results)
-                results.extend(
-                    _Failure(Cancelled("cancelled by StopToken")) for _ in range(pad)
-                )
-                meta.extend((0, 0.0) for _ in range(pad))
-                keys.extend(None for _ in range(pad))
-        elif halt.aborted:
-            reason = (
-                f"aborted by stop_on ({type(halt.error).__name__})"
-                if halt.error is not None
-                else f"aborted after {failures} failures (max_errors={max_errors})"
-            )
-            for q_idx in seq_unstarted:
-                if results[q_idx] is _PENDING:
-                    results[q_idx] = _Failure(Aborted(reason))
-            if total is not None:
-                pad = total - len(results)
-                results.extend(_Failure(Aborted(reason)) for _ in range(pad))
-                meta.extend((0, 0.0) for _ in range(pad))
-                keys.extend(None for _ in range(pad))
+        _fill_collected_aftermath(
+            results,
+            meta,
+            keys,
+            halt=halt,
+            timeout=timeout,
+            total=total,
+            failures=failures,
+            max_errors=max_errors,
+            unresolved=[],
+            deferred_heap=deferred_heap,
+            key_queues=key_queues.values(),
+        )
     finally:
         if store is not None:
             store.close()

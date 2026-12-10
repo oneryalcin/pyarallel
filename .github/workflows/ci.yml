@@ -12,6 +12,7 @@ on:
 jobs:
   checks:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -45,6 +46,7 @@ jobs:
   # and lint/type/docs are ABI-independent — they already run above.
   free-threaded:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -73,6 +75,7 @@ jobs:
   # (v0.8 plan item 8). One Python each, focused subset — Ubuntu keeps
   # the full matrix above.
   os-smoke:
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -85,8 +88,8 @@ jobs:
           python-version: "3.12"
       - name: Install (project + test group)
         run: uv sync --no-default-groups --group test
-      - name: Smoke tests (engine, process executor, checkpoint, results)
-        run: uv run --no-sync pytest -q tests/test_parallel_map.py tests/test_parity.py tests/test_checkpoint.py tests/test_result.py tests/test_run_status.py tests/test_starmap.py
+      - name: Smoke tests (engine, process executor, checkpoint, results, policies)
+        run: uv run --no-sync pytest -q tests/test_parallel_map.py tests/test_parity.py tests/test_checkpoint.py tests/test_result.py tests/test_run_status.py tests/test_starmap.py tests/test_limiter_backend.py tests/test_drain_and_interrupt.py tests/test_keyed_limiter.py tests/test_keyed_breaker.py tests/test_defer.py tests/test_clock.py tests/test_run_context_and_stop_on.py
 
   # The artifact users install is not the repo checkout: build wheel +
   # sdist, clean-install the wheel into a bare venv, import it, run a
@@ -94,6 +97,7 @@ jobs:
   # must ship for mypy to see any types at all).
   package:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5

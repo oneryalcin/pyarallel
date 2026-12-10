@@ -69,7 +69,7 @@ class Cancelled(RuntimeError):
 
 
 class Aborted(RuntimeError):
-    """The run stopped early because ``max_errors`` failures accumulated.
+    """The run stopped early because ``max_errors`` accumulated or ``stop_on`` matched.
 
     Items that never ran (or never finished) are marked with this — they
     are distinguishable from items that genuinely failed:
