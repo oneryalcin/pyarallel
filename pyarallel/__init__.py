@@ -12,7 +12,7 @@ from .core import (
     parallel_starmap,
 )
 from .decorators import async_parallel, parallel
-from .limiter import Limiter
+from .limiter import Limiter, LimiterBackend, SqliteLimiterBackend
 from .policies import RateLimit, Retry
 from .result import Aborted, Cancelled, ItemResult, ParallelResult, RunStatus
 from .stop import StopToken
@@ -24,6 +24,8 @@ __all__ = [
     "RateLimit",
     "Retry",
     "Limiter",
+    "LimiterBackend",
+    "SqliteLimiterBackend",
     "Aborted",
     "Cancelled",
     "RunStatus",
