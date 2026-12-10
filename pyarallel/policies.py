@@ -16,6 +16,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
 
+from .clock import Clock
+
 
 def _default_response(exc: Exception) -> Any:
     """Duck-typed response extraction covering the big three clients:
@@ -211,6 +213,7 @@ class Retry:
     wait_from: Callable[[Exception], float | None] | None = None
     throttle_if: Callable[[Exception], bool] | None = None
     max_server_wait: float | None = 600.0
+    clock: Clock | None = None
 
     def __post_init__(self) -> None:
         if self.attempts < 1:
@@ -233,6 +236,11 @@ class Retry:
                 f"Retry max_server_wait must be >= 0 and finite (or None), got "
                 f"{self.max_server_wait}"
             )
+        if self.clock is not None and not isinstance(self.clock, Clock):
+            raise TypeError(
+                f"Retry clock must satisfy the Clock protocol, "
+                f"got {type(self.clock).__name__}"
+            )
 
     @classmethod
     def for_http(
@@ -246,6 +254,7 @@ class Retry:
         max_delay: float = 60.0,
         jitter: bool = True,
         max_server_wait: float | None = 600.0,
+        clock: Clock | None = None,
     ) -> Retry:
         """A ``Retry`` prewired for the HTTP throttling dance.
 
@@ -284,6 +293,7 @@ class Retry:
             max_delay=max_delay,
             jitter=jitter,
             max_server_wait=max_server_wait,
+            clock=clock,
             on=on,
             retry_if=_HttpRetryIf(frozenset(statuses), extract),
             wait_from=_HttpWaitFrom(extract),

@@ -138,6 +138,57 @@ def test_429_is_retried():
 The same shape works for `httpx.HTTPStatusError` or any client whose
 exception exposes the response — pass the appropriate `on=` tuple.
 
+## Virtual time: `FakeClock` and the `Clock` protocol
+
+When you want to assert *how long* a rate-limited run, backoff schedule, or
+`Retry-After` pause waited — without sleeping in real time or monkeypatching
+`time.sleep` — pass a `FakeClock` from `pyarallel.testing` (or any custom
+object implementing the `Clock` protocol: `now()`, `sleep()`, `asleep()`):
+
+```python
+from pyarallel import Limiter, RateLimit, Retry, parallel_map
+from pyarallel.testing import FakeClock
+
+
+def test_retry_after_pauses_in_virtual_time():
+    clock = FakeClock()
+    limiter = Limiter(RateLimit(10, "second"), clock=clock)
+    retry = Retry.for_http(
+        on=(urllib.error.HTTPError,),
+        attempts=3,
+        jitter=False,
+        clock=clock,
+    )
+    headers = Message()
+    headers["Retry-After"] = "7"
+    calls = {"n": 0}
+
+    def fetch(x):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise urllib.error.HTTPError(
+                "http://api", 429, "Too Many Requests", headers, io.BytesIO()
+            )
+        return x
+
+    result = parallel_map(
+        fetch,
+        [1, 2],
+        rate_limit=limiter,
+        retry=retry,
+        clock=clock,
+        sequential=True,
+    )
+    assert result.ok
+    assert clock.now() >= 7.0
+```
+
+`FakeClock.sleep()` and `FakeClock.asleep()` advance virtual time immediately
+without blocking, so a 7-second `Retry-After` pause or a 60-second rate-limit
+window finishes in milliseconds. Virtual sleeps are additive across concurrent
+workers: elapsed time is exact under `sequential=True` or `concurrency=1`, and
+lower-bounded (`>=`) under higher concurrency.
+
 ## Checkpoint tests: count the calls
 
 The checkpoint contract is "a rerun never re-spends completed work."

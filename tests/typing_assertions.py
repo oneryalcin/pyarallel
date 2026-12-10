@@ -11,7 +11,9 @@ from typing import assert_type
 
 from pyarallel import (
     CheckpointInfo,
+    Clock,
     ItemResult,
+    KeyedBreaker,
     Limiter,
     ParallelResult,
     RateLimit,
@@ -25,6 +27,18 @@ from pyarallel import (
     parallel_map,
     parallel_starmap,
 )
+from pyarallel.testing import FakeClock
+
+
+def check_clock_protocol() -> None:
+    clock: Clock = FakeClock()
+    _lim = Limiter(RateLimit(10), clock=clock)
+    _ret = Retry(attempts=2, clock=clock)
+    _brk = KeyedBreaker(key=str, trip_on=lambda _e: True, clock=clock)
+    assert_type(
+        parallel_map(lambda x: x, [1], rate_limit=_lim, retry=_ret, clock=clock),
+        ParallelResult[int],
+    )
 
 
 def check_checkpoint_info() -> None:

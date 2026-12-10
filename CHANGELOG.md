@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- New: `Clock` protocol and `pyarallel.testing.FakeClock` (#66) — deterministic
+  time and sleep injection for `Limiter`, `Retry` (including `Retry.for_http`),
+  `parallel_map`/`parallel_starmap`/`parallel_iter`, their async twins, and
+  `@parallel`/`@async_parallel`. Rate-limit pacing, `Retry-After` pauses, and
+  backoff delays run in milliseconds of virtual time without monkeypatching
+  globals.
 - New: `KeyedBreaker` and `Skipped` (#61) — per-target circuit breaker for
   collected sync (`executor="thread"` / `sequential=True`) and async maps.
   Trips a single key after `threshold` user-classified refusals (`trip_on=`)
