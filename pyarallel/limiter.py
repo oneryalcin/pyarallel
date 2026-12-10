@@ -21,6 +21,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
+from .clock import _SYSTEM_CLOCK, Clock
 from .policies import RateLimit
 
 
@@ -295,6 +296,7 @@ class Limiter:
         "_not_before",
         "_lock",
         "_clock",
+        "_clock_obj",
         "_backend",
         "_key",
     )
@@ -306,6 +308,7 @@ class Limiter:
         adaptive: bool = False,
         backend: LimiterBackend | None = None,
         key: str = "default",
+        clock: Clock | None = None,
     ) -> None:
         if not isinstance(key, str) or not key:
             raise ValueError(f"Limiter key must be a non-empty str, got {key!r}")
@@ -313,6 +316,11 @@ class Limiter:
             raise ValueError(
                 "adaptive=True cannot be combined with a shared backend "
                 "(process-local rate cuts would diverge across processes)"
+            )
+        if clock is not None and not isinstance(clock, Clock):
+            raise TypeError(
+                f"Limiter clock must satisfy the Clock protocol, "
+                f"got {type(clock).__name__}"
             )
         self._spec = rate_limit
         self._rate = rate_limit.per_second
@@ -324,7 +332,8 @@ class Limiter:
         self._capacity = float(rate_limit.burst)
         self._tokens = self._capacity
         self._lock = threading.Lock()
-        self._clock: Callable[[], float] = time.monotonic
+        self._clock_obj: Clock = clock if clock is not None else _SYSTEM_CLOCK
+        self._clock: Callable[[], float] = self._clock_obj.now
         self._updated = self._clock()
         self._not_before = 0.0
         self._backend = backend
@@ -427,11 +436,11 @@ class Limiter:
                 return True
             if deadline is not None and self._clock() + delay > deadline:
                 return False
-            if stop_wait is not None:
+            if stop_wait is not None and self._clock_obj is _SYSTEM_CLOCK:
                 if stop_wait(delay):
                     return False
             else:
-                time.sleep(delay)
+                self._clock_obj.sleep(delay)
 
     def wait(self, timeout: float | None = None) -> bool:
         """Block the calling thread until a token is granted.
@@ -454,7 +463,7 @@ class Limiter:
                 delay = self._try_acquire()
             if delay <= 0:
                 return
-            await asyncio.sleep(delay)
+            await self._clock_obj.asleep(delay)
 
     async def _pause_async(self, seconds: float) -> None:
         if self._backend is not None:
@@ -520,6 +529,8 @@ class Limiter:
 
 def _as_limiter(
     rate_limit: Limiter | RateLimit | float | None,
+    *,
+    clock: Clock | None = None,
 ) -> Limiter | None:
     """Normalize the ``rate_limit`` argument into a ``Limiter`` (or None)."""
     if rate_limit is None:
@@ -528,4 +539,4 @@ def _as_limiter(
         return rate_limit
     if isinstance(rate_limit, (int, float)):
         rate_limit = RateLimit(rate_limit)
-    return Limiter(rate_limit)
+    return Limiter(rate_limit, clock=clock)

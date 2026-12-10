@@ -36,6 +36,7 @@ from ._run import (
 )
 from .breaker import KeyedBreaker, _format_breaker_reason
 from .checkpoint import _open_checkpoint
+from .clock import _SYSTEM_CLOCK, Clock
 from .limiter import Limiter, _as_limiter
 from .policies import RateLimit, Retry
 from .result import (
@@ -118,6 +119,7 @@ class AsyncMapOptions(TypedDict, total=False):
     stop: StopToken | None
     drain: float | None
     breaker: KeyedBreaker | None
+    clock: Clock | None
 
 
 class AsyncStarmapOptions(TypedDict, total=False):
@@ -134,6 +136,7 @@ class AsyncStarmapOptions(TypedDict, total=False):
     item_key: Callable[[tuple[Any, ...]], str | int | bytes] | None
     drain: float | None
     breaker: KeyedBreaker | None
+    clock: Clock | None
 
 
 class AsyncStreamOptions(TypedDict, total=False):
@@ -148,6 +151,7 @@ class AsyncStreamOptions(TypedDict, total=False):
     ordered: bool | None
     on_progress: Callable[[int, int], None] | None
     max_errors: int | None
+    clock: Clock | None
 
 
 async def _async_execute_outcome(
@@ -157,6 +161,7 @@ async def _async_execute_outcome(
     task_timeout: float | None = None,
     limiter: Limiter | None = None,
     breaker: KeyedBreaker | None = None,
+    clock: Clock | None = None,
 ) -> _Outcome:
     """Run one async item to its final outcome, counting attempts and timing.
 
@@ -176,6 +181,15 @@ async def _async_execute_outcome(
     last_exc: Exception | None = None
     last_refused = False
     made = 0
+    eff_clock: Clock = (
+        clock
+        if clock is not None
+        else (
+            retry.clock
+            if retry is not None and retry.clock is not None
+            else _SYSTEM_CLOCK
+        )
+    )
     for attempt in range(attempts):
         made = attempt + 1
         sent_at: float | None = None
@@ -214,7 +228,7 @@ async def _async_execute_outcome(
                     server_wait if server_wait is not None else retry._delay(attempt)
                 )
                 if delay > 0:
-                    await asyncio.sleep(delay)
+                    await eff_clock.asleep(delay)
         else:
             if limiter is not None:
                 limiter._on_success()
@@ -244,6 +258,7 @@ async def async_parallel_map[T, R](
     stop: StopToken | None = None,
     drain: float | None = None,
     breaker: KeyedBreaker | None = None,
+    clock: Clock | None = None,
 ) -> ParallelResult[R]:
     """Execute an async *fn* over *items* concurrently.
 
@@ -323,6 +338,10 @@ async def async_parallel_map[T, R](
     _validate_timeout(task_timeout, "task_timeout")
     _validate_timeout(drain, "drain")
     _validate_max_errors(max_errors)
+    if clock is not None and not isinstance(clock, Clock):
+        raise TypeError(
+            f"clock= must satisfy the Clock protocol, got {type(clock).__name__}"
+        )
     if checkpoint_version is not None and checkpoint is None:
         raise ValueError("checkpoint_version requires checkpoint=")
     if checkpoint_key is not None and checkpoint is None:
@@ -347,6 +366,7 @@ async def async_parallel_map[T, R](
         stop=stop,
         drain=drain,
         breaker=breaker,
+        clock=clock,
     )
 
 
@@ -370,6 +390,7 @@ async def _async_collected_map(
     stop: StopToken | None = None,
     drain: float | None = None,
     breaker: KeyedBreaker | None = None,
+    clock: Clock | None = None,
 ) -> ParallelResult[Any]:
     """The async collected-map engine: bounded admission through a window.
 
@@ -379,9 +400,10 @@ async def _async_collected_map(
     ``max_errors`` cheap (abort-trigger plus one window, not thousands
     of upfront task creations).
     """
+    eff_clock = clock if clock is not None else _SYSTEM_CLOCK
     window = window_size if window_size is not None else 2 * concurrency
     semaphore = asyncio.Semaphore(concurrency)
-    limiter = _as_limiter(rate_limit)
+    limiter = _as_limiter(rate_limit, clock=clock)
     total = _total_if_known(items)
     source = _aiter_source(items)
     results: list[Any] = []
@@ -401,7 +423,7 @@ async def _async_collected_map(
     halt = _RunStop()
     # asyncio.timeout() enforces the deadline at await points only; this
     # mirror of it lets the synchronous cached-admission loop bind too.
-    deadline = (time.monotonic() + timeout) if timeout is not None else None
+    deadline = (eff_clock.now() + timeout) if timeout is not None else None
 
     store = (
         _open_checkpoint(checkpoint, fn, checkpoint_key, checkpoint_version)
@@ -451,6 +473,7 @@ async def _async_collected_map(
                     task_timeout=task_timeout,
                     limiter=limiter,
                     breaker=breaker,
+                    clock=clock,
                 )
         except BaseException as exc:
             completions.put_nowait((task, idx, None, exc))
@@ -556,7 +579,7 @@ async def _async_collected_map(
             if stop is not None and stop.stopped:
                 halt.stop(RunStatus.CANCELLED)
                 return False
-            if deadline is not None and time.monotonic() >= deadline:
+            if deadline is not None and eff_clock.now() >= deadline:
                 halt.stop(RunStatus.TIMED_OUT)
                 return False
             if stop_task is None:
@@ -606,7 +629,7 @@ async def _async_collected_map(
                 results[idx] = _Failure(Cancelled("cancelled by StopToken"))
                 halt.stop(RunStatus.CANCELLED)
                 return False
-            if deadline is not None and time.monotonic() >= deadline:
+            if deadline is not None and eff_clock.now() >= deadline:
                 assert timeout is not None
                 results[idx] = _timeout_failure(timeout, idx)
                 halt.stop(RunStatus.TIMED_OUT)
@@ -646,6 +669,9 @@ async def _async_collected_map(
             if stop_task is None:
                 _consume_completion(await completions.get())
                 _drain_completions()
+                if deadline is not None and eff_clock.now() >= deadline:
+                    halt.stop(RunStatus.TIMED_OUT)
+                    break
                 continue
 
             next_completion = asyncio.create_task(completions.get())
@@ -674,6 +700,8 @@ async def _async_collected_map(
                 _drain_completions()
             if stopped_now:
                 halt.stop(RunStatus.CANCELLED)
+            if deadline is not None and eff_clock.now() >= deadline:
+                halt.stop(RunStatus.TIMED_OUT)
             if halt.stopped:
                 break
 
@@ -685,7 +713,7 @@ async def _async_collected_map(
             # Already expired: admit no work (asyncio.timeout alone
             # cancels only at the first suspension point).
             halt.stop(RunStatus.TIMED_OUT)
-        elif timeout is not None:
+        elif timeout is not None and eff_clock is _SYSTEM_CLOCK:
             scope = asyncio.timeout(timeout)
             try:
                 async with scope:
@@ -783,6 +811,7 @@ async def async_parallel_starmap[R](
     item_key: Callable[[tuple[Any, ...]], str | int | bytes] | None = None,
     drain: float | None = None,
     breaker: KeyedBreaker | None = None,
+    clock: Clock | None = None,
 ) -> ParallelResult[R]:
     """Like ``async_parallel_map`` but unpacks each item as ``fn(*args)``.
 
@@ -806,6 +835,7 @@ async def async_parallel_starmap[R](
         item_key=item_key,
         drain=drain,
         breaker=breaker,
+        clock=clock,
     )
 
 
@@ -822,6 +852,7 @@ async def async_parallel_iter[T, R](
     ordered: bool = False,
     on_progress: Callable[[int, int], None] | None = None,
     max_errors: int | None = None,
+    clock: Clock | None = None,
 ) -> AsyncIterator[ItemResult[R]]:
     """Execute async *fn* over *items*, yielding ``ItemResult`` in
     completion order (or input order with ``ordered=True``).
@@ -886,17 +917,26 @@ async def async_parallel_iter[T, R](
         raise ValueError(f"concurrency must be >= 1, got {concurrency}")
     _validate_timeout(task_timeout, "task_timeout")
     _validate_max_errors(max_errors)
+    if clock is not None and not isinstance(clock, Clock):
+        raise TypeError(
+            f"clock= must satisfy the Clock protocol, got {type(clock).__name__}"
+        )
 
     window = window_size if window_size is not None else 2 * concurrency
     semaphore = asyncio.Semaphore(concurrency)
-    limiter = _as_limiter(rate_limit)
+    limiter = _as_limiter(rate_limit, clock=clock)
 
     async def _run(item: Any) -> _Outcome:
         async with semaphore:
             if limiter:
                 await limiter.wait_async()
             return await _async_execute_outcome(
-                fn, item, retry, task_timeout=task_timeout, limiter=limiter
+                fn,
+                item,
+                retry,
+                task_timeout=task_timeout,
+                limiter=limiter,
+                clock=clock,
             )
 
     total = _total_if_known(items)
