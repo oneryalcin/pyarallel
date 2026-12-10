@@ -113,6 +113,8 @@ class _Outcome:
     attempts: int
     duration: float
     refused: bool = False
+    fatal: bool = False
+    stopped: bool = False
 
 
 def _item_result(
@@ -235,7 +237,7 @@ class ParallelResult[R]:
     not a completion.
     """
 
-    __slots__ = ("_entries", "_keys", "_meta", "_status")
+    __slots__ = ("_entries", "_keys", "_meta", "_status", "_stop_error")
 
     def __init__(
         self,
@@ -244,6 +246,7 @@ class ParallelResult[R]:
         status: RunStatus = RunStatus.COMPLETED,
         meta: list[tuple[int, float]] | None = None,
         keys: list[str | int | bytes | None] | None = None,
+        stop_error: Exception | None = None,
     ) -> None:
         # A leaked unfilled slot must fail loudly here, not surface later
         # as a silent "success" value from .values()/.ok.
@@ -273,6 +276,7 @@ class ParallelResult[R]:
         # this ledger aligned; manual construction synthesizes ``None``.
         self._keys = keys
         self._status = status
+        self._stop_error = stop_error
 
     # --- Introspection ---
 
@@ -308,8 +312,13 @@ class ParallelResult[R]:
 
     @property
     def aborted(self) -> bool:
-        """True when the run stopped early via ``max_errors``."""
+        """True when the run stopped early via ``max_errors`` or ``stop_on``."""
         return self._status is RunStatus.ABORTED
+
+    @property
+    def stop_error(self) -> Exception | None:
+        """The fatal exception that triggered ``stop_on=``, or ``None``."""
+        return self._stop_error
 
     def _raise_if_truncated(self) -> None:
         """Truncated runs have no 'all results' to hand out.
@@ -328,6 +337,12 @@ class ParallelResult[R]:
                 "Use .successes() / .ok_values() to consume them."
             )
         if self._status is RunStatus.ABORTED:
+            if self._stop_error is not None:
+                raise Aborted(
+                    f"run aborted (stop_on: {type(self._stop_error).__name__}) "
+                    f"after {len(self._entries)} items — partial results. "
+                    "Use .successes() / .ok_values() to consume them."
+                ) from self._stop_error
             raise Aborted(
                 f"run aborted (max_errors) after {len(self._entries)} "
                 "items — partial results. Use .successes() / .ok_values() "

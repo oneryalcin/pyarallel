@@ -42,6 +42,7 @@ _ALLOWED_INTERNAL_IMPORTS: dict[str, set[str]] = {
         "breaker",
         "checkpoint",
         "clock",
+        "context",
         "core",
         "decorators",
         "limiter",
@@ -56,6 +57,7 @@ _ALLOWED_INTERNAL_IMPORTS: dict[str, set[str]] = {
         "breaker",
         "checkpoint",
         "clock",
+        "context",
         "limiter",
         "policies",
         "result",
@@ -64,18 +66,29 @@ _ALLOWED_INTERNAL_IMPORTS: dict[str, set[str]] = {
     "breaker": {"clock"},
     "checkpoint": set(),
     "clock": set(),
+    "context": {"limiter", "stop"},
     "core": {
         "_procexec",
         "_run",
         "breaker",
         "checkpoint",
         "clock",
+        "context",
         "limiter",
         "policies",
         "result",
         "stop",
     },
-    "decorators": {"aio", "breaker", "clock", "core", "limiter", "policies", "result"},
+    "decorators": {
+        "_run",
+        "aio",
+        "breaker",
+        "clock",
+        "core",
+        "limiter",
+        "policies",
+        "result",
+    },
     "limiter": {"clock", "policies"},
     "policies": {"clock"},
     "result": set(),
@@ -85,7 +98,7 @@ _ALLOWED_INTERNAL_IMPORTS: dict[str, set[str]] = {
 
 # _run.py is shared runtime-agnostic bookkeeping with no I/O; enforce an
 # explicit allowlist rather than a leaky denylist.
-_ALLOWED_RUN_STDLIB = {"__future__", "collections", "math", "typing"}
+_ALLOWED_RUN_STDLIB = {"__future__", "collections", "math", "threading", "typing"}
 
 _SYNC_ONLY_OPTIONS = {
     "executor",

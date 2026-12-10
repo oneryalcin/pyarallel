@@ -8,6 +8,7 @@ from .aio import (
 from .breaker import KeyedBreaker
 from .checkpoint import CheckpointError, CheckpointInfo, checkpoint_info
 from .clock import Clock
+from .context import RunContext, current_run
 from .core import (
     parallel_iter,
     parallel_map,
@@ -29,6 +30,8 @@ __all__ = [
     "LimiterBackend",
     "SqliteLimiterBackend",
     "Clock",
+    "RunContext",
+    "current_run",
     "KeyedBreaker",
     "Aborted",
     "Cancelled",

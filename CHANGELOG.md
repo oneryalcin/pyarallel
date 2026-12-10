@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- New: `current_run()` / `RunContext` (#64) and `stop_on=` + unified stop state
+  (#65). Inside any running task (thread, sequential, or async),
+  `current_run()` exposes `.limiter` (for taking extra per-request tokens inside
+  multi-request items), `.stopped`, `.stop_reason`, and `.stop(reason)`.
+  `stop_on=` accepts a tuple of exception types or a predicate, bypasses `Retry`
+  immediately, stops the run as `RunStatus.ABORTED`, and attaches the triggering
+  exception to `ParallelResult.stop_error`. Every early end (`stop_on`,
+  `max_errors`, `timeout`, `StopToken`, `interrupt="stop"`, `current_run().stop()`)
+  now flips the same unified stop state, including any caller-provided `StopToken`.
 - New: `Clock` protocol and `pyarallel.testing.FakeClock` (#66) — deterministic
   time and sleep injection for `Limiter`, `Retry` (including `Retry.for_http`),
   `parallel_map`/`parallel_starmap`/`parallel_iter`, their async twins, and

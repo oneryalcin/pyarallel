@@ -13,31 +13,47 @@ v0.6 engine unification deleted.)
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable
+import threading
+from collections.abc import Callable, Iterable
 from typing import Any
 
 from .result import _PENDING, RunStatus, _Failure
 
+StopOn = tuple[type[Exception], ...] | Callable[[Exception], bool]
+
 
 class _RunStop:
-    """The stop state of one run — first writer wins.
+    """The stop state of one run — first writer wins (thread-safe).
 
     Stop reasons speak the public ``RunStatus`` vocabulary directly
     (v0.8 — the internal ``_StopReason`` duplicate is gone).
     ``timed_out``/``aborted`` exclusivity is structural: a failure
     salvaged after the deadline may still call ``stop(ABORTED)`` — it
     no-ops, first writer wins.
+
+    When *on_stop* is supplied, it is invoked once on the first stop so
+    every early end (``stop_on``, ``max_errors``, ``timeout``, ``StopToken``,
+    ``interrupt="stop"``) flips the same unified stop state.
     """
 
-    __slots__ = ("reason",)
+    __slots__ = ("_lock", "reason", "error", "_on_stop")
 
-    def __init__(self) -> None:
+    def __init__(self, on_stop: Callable[[], None] | None = None) -> None:
+        self._lock = threading.Lock()
         self.reason: RunStatus | None = None
+        self.error: Exception | None = None
+        self._on_stop = on_stop
 
-    def stop(self, reason: RunStatus) -> None:
+    def stop(self, reason: RunStatus, *, error: Exception | None = None) -> None:
         assert reason is not RunStatus.COMPLETED  # completion isn't a *stop*
-        if self.reason is None:
-            self.reason = reason
+        fire = False
+        with self._lock:
+            if self.reason is None:
+                self.reason = reason
+                self.error = error
+                fire = True
+        if fire and self._on_stop is not None:
+            self._on_stop()
 
     @property
     def status(self) -> RunStatus:
@@ -65,6 +81,40 @@ def _validate_max_errors(max_errors: int | None) -> None:
     """Shared max_errors validation for sync and async entry points."""
     if max_errors is not None and max_errors < 1:
         raise ValueError(f"max_errors must be >= 1, got {max_errors}")
+
+
+def _validate_stop_on(stop_on: StopOn | None) -> None:
+    """Validate ``stop_on=`` (tuple of Exception subclasses or predicate)."""
+    if stop_on is None:
+        return
+    if isinstance(stop_on, tuple):
+        if not stop_on or not all(
+            isinstance(t, type) and issubclass(t, Exception) for t in stop_on
+        ):
+            raise TypeError(
+                "stop_on= tuple must be non-empty and contain only Exception subclasses"
+            )
+        return
+    if isinstance(stop_on, type):
+        raise TypeError(
+            f"stop_on= expects a tuple of exception types like "
+            f"({stop_on.__name__},) or a predicate callable, "
+            f"got class {stop_on.__name__}"
+        )
+    if not callable(stop_on):
+        raise TypeError(
+            f"stop_on= must be a tuple of Exception subclasses or a callable, "
+            f"got {type(stop_on).__name__}"
+        )
+
+
+def _matches_stop_on(stop_on: StopOn | None, exc: Exception) -> bool:
+    """Return True when *exc* matches the caller's ``stop_on=`` rule."""
+    if stop_on is None:
+        return False
+    if isinstance(stop_on, tuple):
+        return isinstance(exc, stop_on)
+    return bool(stop_on(exc))
 
 
 def _validate_timeout(value: float | None, name: str) -> None:
