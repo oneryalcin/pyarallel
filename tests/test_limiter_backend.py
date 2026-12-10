@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import multiprocessing
+import os
 import sqlite3
+import stat
 import time
 from pathlib import Path
 
@@ -140,6 +143,82 @@ class TestSqliteLimiterBackend:
         backend.close()
         with pytest.raises(sqlite3.ProgrammingError):
             limiter.wait(timeout=0.5)
+
+    def test_pause_with_burst_grants_only_one_slot_at_deadline(
+        self, tmp_path: Path
+    ) -> None:
+        """Regression: pause() with burst > 1 must leave 1 token at deadline."""
+        with SqliteLimiterBackend(tmp_path / "burst-pause.db") as backend:
+            limiter = Limiter(RateLimit(5, "second", burst=5), backend=backend, key="k")
+            limiter.pause(0.15)
+            time.sleep(0.18)
+            # Exactly 1 immediate token at deadline, 2nd must wait ~0.2s.
+            assert limiter.wait(timeout=0.0)
+            assert not limiter.wait(timeout=0.0)
+
+    def test_full_burst_granted_without_ulp_denial(self, tmp_path: Path) -> None:
+        """Regression: float64 ULP at unixepoch() must not deny final burst slot."""
+        with SqliteLimiterBackend(tmp_path / "ulp.db") as backend:
+            limiter = Limiter(RateLimit(5, "second", burst=5), backend=backend, key="k")
+            for _ in range(5):
+                assert limiter.wait(timeout=0.0)
+            assert not limiter.wait(timeout=0.0)
+
+    async def test_wait_async_does_not_block_event_loop_under_contention(
+        self, tmp_path: Path
+    ) -> None:
+        """Regression: backend acquire offloads to thread so event loop ticks."""
+        db = tmp_path / "async-lock.db"
+        with SqliteLimiterBackend(db, busy_timeout=5.0) as backend:
+            limiter = Limiter(RateLimit(10, "second"), backend=backend, key="k")
+            blocker = sqlite3.connect(db, isolation_level=None)
+            blocker.execute("BEGIN IMMEDIATE")
+            ticks = 0
+            done = False
+
+            async def ticker() -> None:
+                nonlocal ticks
+                while not done:
+                    ticks += 1
+                    await asyncio.sleep(0.02)
+
+            async def release() -> None:
+                await asyncio.sleep(0.15)
+                blocker.execute("ROLLBACK")
+                blocker.close()
+
+            tick_task = asyncio.create_task(ticker())
+            rel_task = asyncio.create_task(release())
+            try:
+                await limiter.wait_async()
+            finally:
+                done = True
+                await tick_task
+                await rel_task
+            assert ticks >= 3
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX file mode bits")
+    def test_db_created_with_0600_permissions(self, tmp_path: Path) -> None:
+        db = tmp_path / "perm.db"
+        with SqliteLimiterBackend(db):
+            pass
+        assert stat.S_IMODE(db.stat().st_mode) == 0o600
+
+    def test_validation_busy_timeout_memory_and_nonfinite_pause(
+        self, tmp_path: Path
+    ) -> None:
+        for bad in (-1.0, float("nan"), float("inf"), True):
+            with pytest.raises(ValueError, match="busy_timeout"):
+                SqliteLimiterBackend(tmp_path / "bad.db", busy_timeout=bad)
+        with pytest.raises(ValueError, match="filesystem path"):
+            SqliteLimiterBackend(":memory:")
+        with SqliteLimiterBackend(tmp_path / "p.db") as backend:
+            limiter = Limiter(RateLimit(10, "second"), backend=backend, key="k")
+            for bad_s in (float("inf"), float("nan")):
+                with pytest.raises(ValueError, match="finite"):
+                    limiter.pause(bad_s)
+            with pytest.raises(NotImplementedError):
+                limiter._probe()
 
 
 class TestCustomBackendProtocol:

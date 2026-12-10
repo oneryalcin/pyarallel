@@ -64,13 +64,24 @@ class SqliteLimiterBackend:
         )
     """
 
-    __slots__ = ("_path", "_busy_timeout_ms", "_lock", "_conn")
+    __slots__ = ("_path", "_busy_timeout_ms", "_lock", "_conn", "_has_subsec")
 
     def __init__(self, path: str | Path, *, busy_timeout: float = 10.0) -> None:
-        if busy_timeout < 0:
-            raise ValueError(f"busy_timeout must be >= 0, got {busy_timeout}")
+        if (
+            isinstance(busy_timeout, bool)
+            or not math.isfinite(busy_timeout)
+            or busy_timeout < 0
+        ):
+            raise ValueError(
+                f"busy_timeout must be >= 0 and finite, got {busy_timeout}"
+            )
+        if str(path) == ":memory:":
+            raise ValueError(
+                "SqliteLimiterBackend requires a filesystem path (':memory:' "
+                "cannot be shared across processes)"
+            )
         self._path = Path(path)
-        self._busy_timeout_ms = int(busy_timeout * 1000)
+        self._busy_timeout_ms = math.ceil(busy_timeout * 1000)
         self._lock = threading.Lock()
         self._ensure_private_file()
         self._conn = sqlite3.connect(
@@ -81,6 +92,11 @@ class SqliteLimiterBackend:
         )
         try:
             self._conn.execute(f"PRAGMA busy_timeout={self._busy_timeout_ms}")
+            try:
+                self._conn.execute("SELECT unixepoch('subsec')").fetchone()
+                self._has_subsec = True
+            except sqlite3.OperationalError:
+                self._has_subsec = False
             # SQLite returns SQLITE_BUSY immediately (ignoring busy_timeout)
             # when two processes simultaneously transition a new DB into WAL
             # mode. Retry bounded by busy_timeout on cold-start contention.
@@ -107,6 +123,13 @@ class SqliteLimiterBackend:
             self._conn.close()
             raise
 
+    def _now_locked(self) -> float:
+        if self._has_subsec:
+            row = self._conn.execute("SELECT unixepoch('subsec')").fetchone()
+            assert row is not None
+            return float(row[0])
+        return time.time()
+
     def _ensure_private_file(self) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         flags = os.O_CREAT | os.O_RDWR
@@ -123,9 +146,8 @@ class SqliteLimiterBackend:
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
-                now_row = self._conn.execute("SELECT unixepoch('subsec')").fetchone()
-                assert now_row is not None
-                now = float(now_row[0])
+                now = self._now_locked()
+                eps = max(_GRANT_EPSILON, math.ulp(now) * 4)
                 row = self._conn.execute(
                     "SELECT next_allowed, not_before FROM quota WHERE key = ?",
                     (key,),
@@ -135,24 +157,32 @@ class SqliteLimiterBackend:
                 else:
                     next_allowed, not_before = float(row[0]), float(row[1])
 
+                # A pause empties the burst at `not_before` so exactly 1 slot
+                # is granted at the deadline and traffic resumes at `interval`.
+                effective_next = (
+                    max(next_allowed, not_before + burst_allowance)
+                    if not_before > 0.0
+                    else next_allowed
+                )
+
                 if not_before > now:
-                    extra = max(0.0, (next_allowed - burst_allowance) - not_before)
+                    extra = max(0.0, (effective_next - burst_allowance) - not_before)
                     self._conn.execute("ROLLBACK")
                     return max((not_before - now) + extra, _MIN_WAIT)
 
-                earliest = next_allowed - burst_allowance
-                if now < earliest - _GRANT_EPSILON:
+                earliest = effective_next - burst_allowance
+                if now < earliest - eps:
                     self._conn.execute("ROLLBACK")
                     return max(earliest - now, _MIN_WAIT)
 
-                new_next = max(next_allowed, now) + interval
+                new_next = max(effective_next, now) + interval
                 self._conn.execute(
                     "INSERT INTO quota (key, next_allowed, not_before)"
                     " VALUES (?, ?, ?)"
                     " ON CONFLICT(key) DO UPDATE SET"
                     " next_allowed = excluded.next_allowed,"
                     " not_before = excluded.not_before",
-                    (key, new_next, not_before),
+                    (key, new_next, 0.0),
                 )
                 self._conn.execute("COMMIT")
                 return 0.0
@@ -163,14 +193,14 @@ class SqliteLimiterBackend:
 
     def pause(self, key: str, seconds: float) -> None:
         """Hold all slots for *key* for *seconds* across every process."""
+        if not math.isfinite(seconds):
+            raise ValueError(f"pause seconds must be finite, got {seconds}")
         if seconds <= 0:
             return
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
-                now_row = self._conn.execute("SELECT unixepoch('subsec')").fetchone()
-                assert now_row is not None
-                now = float(now_row[0])
+                now = self._now_locked()
                 deadline = now + seconds
                 row = self._conn.execute(
                     "SELECT next_allowed, not_before FROM quota WHERE key = ?",
@@ -418,10 +448,19 @@ class Limiter:
     async def wait_async(self) -> None:
         """Await until a token is granted."""
         while True:
-            delay = self._try_acquire()
+            if self._backend is not None:
+                delay = await asyncio.to_thread(self._try_acquire)
+            else:
+                delay = self._try_acquire()
             if delay <= 0:
                 return
             await asyncio.sleep(delay)
+
+    async def _pause_async(self, seconds: float) -> None:
+        if self._backend is not None:
+            await asyncio.to_thread(self.pause, seconds)
+        else:
+            self.pause(seconds)
 
     def pause(self, seconds: float) -> None:
         """Hold all slots for *seconds* (server-mandated backoff).
@@ -431,6 +470,8 @@ class Limiter:
         task proceeds the moment the server allows, everyone else resumes
         at the refill pace.
         """
+        if not math.isfinite(seconds):
+            raise ValueError(f"pause seconds must be finite, got {seconds}")
         if seconds <= 0:
             return
         if self._backend is not None:
@@ -457,6 +498,10 @@ class Limiter:
 
         Test seam — like ``_try_acquire`` but side-effect-free on grant.
         """
+        if self._backend is not None:
+            raise NotImplementedError(
+                "_probe() is only supported for in-memory Limiters"
+            )
         with self._lock:
             now = self._clock()
             if self._not_before > now:

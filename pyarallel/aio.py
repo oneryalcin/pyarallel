@@ -199,7 +199,7 @@ async def _async_execute_outcome(
                 ):
                     limiter._on_throttle(sent_at)
                 if server_wait is not None:
-                    limiter.pause(server_wait)
+                    await limiter._pause_async(server_wait)
             if attempt < attempts - 1:
                 delay = (
                     server_wait if server_wait is not None else retry._delay(attempt)
