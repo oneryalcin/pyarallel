@@ -15,9 +15,25 @@ from .core import (
     parallel_starmap,
 )
 from .decorators import async_parallel, parallel
-from .limiter import Limiter, LimiterBackend, SqliteLimiterBackend
+from .limiter import (
+    Bulkhead,
+    KeyedLimiter,
+    Limiter,
+    LimiterBackend,
+    SqliteLimiterBackend,
+)
 from .policies import RateLimit, Retry
-from .result import Aborted, Cancelled, ItemResult, ParallelResult, RunStatus, Skipped
+from .result import (
+    Aborted,
+    Cancelled,
+    Defer,
+    Deferred,
+    ItemResult,
+    ParallelResult,
+    RunStatus,
+    Skipped,
+    Starved,
+)
 from .stop import StopToken
 
 __version__ = "0.11.0"
@@ -27,6 +43,8 @@ __all__ = [
     "RateLimit",
     "Retry",
     "Limiter",
+    "KeyedLimiter",
+    "Bulkhead",
     "LimiterBackend",
     "SqliteLimiterBackend",
     "Clock",
@@ -36,6 +54,9 @@ __all__ = [
     "Aborted",
     "Cancelled",
     "Skipped",
+    "Defer",
+    "Deferred",
+    "Starved",
     "RunStatus",
     "StopToken",
     "CheckpointError",

@@ -17,12 +17,15 @@ import sqlite3
 import stat
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Callable
 from pathlib import Path
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 from .clock import _SYSTEM_CLOCK, Clock
 from .policies import RateLimit
+
+KeyType = str | int | bytes
 
 
 @runtime_checkable
@@ -522,13 +525,300 @@ class Limiter:
             return (1.0 - tokens) / self._rate
 
 
+def _validate_limiter_key(value: object) -> KeyType:
+    if not isinstance(value, bool) and isinstance(value, (str, int, bytes)):
+        return value
+    raise TypeError(
+        f"KeyedLimiter key must return str, int, or bytes, got {type(value).__name__}"
+    )
+
+
+def _backend_key_str(key: KeyType) -> str:
+    if isinstance(key, bytes):
+        return key.decode("utf-8", errors="replace")
+    return str(key)
+
+
+class _KeyBucket:
+    __slots__ = ("limiter", "in_flight")
+
+    def __init__(self, limiter: Limiter | None) -> None:
+        self.limiter = limiter
+        self.in_flight = 0
+
+
+class KeyedLimiter:
+    """Per-key rate and in-flight concurrency limiter without head-of-line blocking.
+
+    Maps each item to a key (e.g. hostname or tenant) via *key* and enforces:
+
+    - optional per-key pacing (*rate*, changeable live per key via ``set_rate``),
+    - optional per-key concurrency cap (*max_in_flight*, in-process),
+    - per-key server backoff via ``pause(key, seconds)`` (one throttled key
+      never pauses other keys),
+    - optional cross-process ``backend=`` for per-key pacing (in-flight counts
+      remain in-process),
+    - LRU eviction of idle keys bounded by *max_keys*.
+
+    Example::
+
+        from urllib.parse import urlsplit
+        from pyarallel import KeyedLimiter, RateLimit, parallel_map
+
+        limiter = KeyedLimiter(
+            key=lambda url: urlsplit(url).hostname or "",
+            rate=RateLimit(1, "second"),
+            max_in_flight=1,
+        )
+        result = parallel_map(fetch, urls, workers=50, rate_limit=limiter)
+    """
+
+    __slots__ = (
+        "_key_fn",
+        "_default_rate",
+        "_max_in_flight",
+        "_max_keys",
+        "_backend",
+        "_clock",
+        "_lock",
+        "_keys",
+        "_rate_overrides",
+    )
+
+    def __init__(
+        self,
+        *,
+        key: Callable[[Any], KeyType],
+        rate: RateLimit | float | None = None,
+        max_in_flight: int | None = None,
+        max_keys: int = 10_000,
+        backend: LimiterBackend | None = None,
+        clock: Clock | None = None,
+    ) -> None:
+        if rate is None and max_in_flight is None:
+            raise ValueError(
+                "KeyedLimiter requires at least one of rate= or max_in_flight="
+            )
+        if isinstance(rate, bool):
+            raise TypeError(
+                f"KeyedLimiter rate must be RateLimit or float, got {rate!r}"
+            )
+        if isinstance(rate, (int, float)):
+            rate = RateLimit(rate)
+        if max_in_flight is not None and (
+            isinstance(max_in_flight, bool)
+            or not isinstance(max_in_flight, int)
+            or max_in_flight < 1
+        ):
+            raise ValueError(
+                f"KeyedLimiter max_in_flight must be an int >= 1, got {max_in_flight!r}"
+            )
+        if isinstance(max_keys, bool) or not isinstance(max_keys, int) or max_keys < 1:
+            raise ValueError(
+                f"KeyedLimiter max_keys must be an int >= 1, got {max_keys!r}"
+            )
+        if clock is not None and backend is not None:
+            raise ValueError(
+                "clock= cannot be combined with a shared backend "
+                "(backend pacing uses the backend's own wall clock)"
+            )
+        if clock is not None and not isinstance(clock, Clock):
+            raise TypeError(
+                f"KeyedLimiter clock must satisfy the Clock protocol, "
+                f"got {type(clock).__name__}"
+            )
+        self._key_fn = key
+        self._default_rate: RateLimit | None = rate
+        self._max_in_flight = max_in_flight
+        self._max_keys = max_keys
+        self._backend = backend
+        self._clock: Clock = clock if clock is not None else _SYSTEM_CLOCK
+        self._lock = threading.Lock()
+        self._keys: OrderedDict[KeyType, _KeyBucket] = OrderedDict()
+        self._rate_overrides: dict[KeyType, RateLimit] = {}
+
+    def _extract_key(self, item: Any) -> KeyType:
+        return _validate_limiter_key(self._key_fn(item))
+
+    def _make_limiter_locked(self, key: KeyType) -> Limiter | None:
+        spec = self._rate_overrides.get(key, self._default_rate)
+        if spec is None:
+            return None
+        if self._backend is not None:
+            return Limiter(spec, backend=self._backend, key=_backend_key_str(key))
+        return Limiter(spec, clock=self._clock)
+
+    def _evict_if_full_locked(self) -> None:
+        while len(self._keys) > self._max_keys:
+            victim: KeyType | None = None
+            now = self._clock.now()
+            for candidate, entry in self._keys.items():
+                if entry.in_flight > 0:
+                    continue
+                if (
+                    entry.limiter is not None
+                    and entry.limiter._backend is None
+                    and entry.limiter._not_before > now
+                ):
+                    continue
+                victim = candidate
+                break
+            if victim is None:
+                # Every key is active or paused; stop evicting rather than
+                # dropping live in-flight accounting.
+                break
+            self._keys.pop(victim, None)
+            self._rate_overrides.pop(victim, None)
+
+    def _get_entry_locked(self, key: KeyType) -> _KeyBucket:
+        entry = self._keys.get(key)
+        if entry is None:
+            entry = _KeyBucket(self._make_limiter_locked(key))
+            self._keys[key] = entry
+            self._evict_if_full_locked()
+        else:
+            self._keys.move_to_end(key)
+        return entry
+
+    def set_rate(self, key: KeyType, rate: RateLimit | float) -> None:
+        """Update the pacing rate for *key* live (safe mid-run)."""
+        _validate_limiter_key(key)
+        if isinstance(rate, bool):
+            raise TypeError(f"rate must be RateLimit or float, got {rate!r}")
+        spec = RateLimit(rate) if isinstance(rate, (int, float)) else rate
+        with self._lock:
+            self._rate_overrides[key] = spec
+            entry = self._keys.get(key)
+            if entry is None:
+                return
+            if self._backend is not None or entry.limiter is None:
+                entry.limiter = self._make_limiter_locked(key)
+                return
+            lim = entry.limiter
+            with lim._lock:
+                now = lim._clock.now()
+                elapsed = max(0.0, now - lim._updated)
+                lim._tokens = min(lim._capacity, lim._tokens + elapsed * lim._rate)
+                lim._updated = max(lim._updated, now)
+                lim._spec = spec
+                lim._rate = spec.per_second
+                lim._ceiling = lim._rate
+                lim._capacity = float(spec.burst)
+                lim._tokens = min(lim._tokens, lim._capacity)
+
+    def pause(self, key: KeyType, seconds: float) -> None:
+        """Hold all slots for *key* only for *seconds* (e.g. HTTP 429 Retry-After)."""
+        _validate_limiter_key(key)
+        if not math.isfinite(seconds):
+            raise ValueError(f"pause seconds must be finite, got {seconds}")
+        if seconds <= 0:
+            return
+        if self._backend is not None:
+            self._backend.pause(_backend_key_str(key), seconds)
+            return
+        with self._lock:
+            entry = self._get_entry_locked(key)
+            lim = entry.limiter
+        if lim is not None:
+            lim.pause(seconds)
+
+    async def _pause_async(self, key: KeyType, seconds: float) -> None:
+        if self._backend is not None:
+            await asyncio.to_thread(self.pause, key, seconds)
+        else:
+            self.pause(key, seconds)
+
+    def _try_admit(self, key: KeyType) -> tuple[bool, float]:
+        """Try to admit one item for *key* without blocking.
+
+        Returns ``(True, 0.0)`` when admitted (in-flight incremented and rate
+        token consumed), or ``(False, delay)`` when not ready (``math.inf``
+        when blocked by ``max_in_flight``, or positive seconds until the next
+        rate token).
+        """
+        with self._lock:
+            entry = self._get_entry_locked(key)
+            if (
+                self._max_in_flight is not None
+                and entry.in_flight >= self._max_in_flight
+            ):
+                return False, math.inf
+            lim = entry.limiter
+            if lim is None:
+                entry.in_flight += 1
+                return True, 0.0
+            if lim._backend is None:
+                delay = lim._try_acquire()
+                if delay <= 0:
+                    entry.in_flight += 1
+                    return True, 0.0
+                return False, delay
+            # Backend-backed limiter: reserve in-flight slot optimistically
+            # before releasing self._lock for backend I/O, rolling back on denial.
+            entry.in_flight += 1
+        try:
+            delay = lim._try_acquire()
+        except Exception:
+            self._release(key)
+            raise
+        if delay <= 0:
+            return True, 0.0
+        self._release(key)
+        return False, delay
+
+    async def _try_admit_async(self, key: KeyType) -> tuple[bool, float]:
+        if self._backend is not None:
+            return await asyncio.to_thread(self._try_admit, key)
+        return self._try_admit(key)
+
+    def _release(self, key: KeyType) -> None:
+        """Release one in-flight slot for *key* (safe to call from finally)."""
+        with self._lock:
+            entry = self._keys.get(key)
+            if entry is not None and entry.in_flight > 0:
+                entry.in_flight -= 1
+
+    def _limiter_for_key(self, key: KeyType) -> Limiter | None:
+        with self._lock:
+            entry = self._get_entry_locked(key)
+            return entry.limiter
+
+    def in_flight(self, key: KeyType) -> int:
+        """Current number of in-flight items for *key*."""
+        with self._lock:
+            entry = self._keys.get(key)
+            return entry.in_flight if entry is not None else 0
+
+
+def _fixed_bulkhead_key(_item: Any) -> str:
+    return "bulkhead"
+
+
+class Bulkhead(KeyedLimiter):
+    """Reusable cross-operation concurrency cap (thin wrapper over ``KeyedLimiter``).
+
+    Limits how many items may run concurrently across one or more
+    ``parallel_map`` / ``async_parallel_map`` calls sharing the same
+    ``Bulkhead`` instance.
+
+    Example::
+
+        db_pool = Bulkhead(8)
+        r1 = parallel_map(query_a, items_a, workers=16, rate_limit=db_pool)
+        r2 = parallel_map(query_b, items_b, workers=16, rate_limit=db_pool)
+    """
+
+    def __init__(self, max_in_flight: int) -> None:
+        super().__init__(key=_fixed_bulkhead_key, max_in_flight=max_in_flight)
+
+
 def _as_limiter(
-    rate_limit: Limiter | RateLimit | float | None,
+    rate_limit: Limiter | KeyedLimiter | RateLimit | float | None,
     *,
     clock: Clock | None = None,
 ) -> Limiter | None:
-    """Normalize the ``rate_limit`` argument into a ``Limiter`` (or None)."""
-    if rate_limit is None:
+    """Normalize a non-keyed ``rate_limit`` argument into a ``Limiter`` (or None)."""
+    if rate_limit is None or isinstance(rate_limit, KeyedLimiter):
         return None
     if isinstance(rate_limit, Limiter):
         return rate_limit
