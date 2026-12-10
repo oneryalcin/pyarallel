@@ -341,16 +341,82 @@ if result.status is RunStatus.CANCELLED:
   to finish so their real outcomes land in the result and checkpoint. Anything
   still running when `drain` expires is marked `Cancelled` / `Aborted` /
   `TimeoutError` (and on sync runs may still finish in the background). Inside
-  multi-step tasks (e.g., paginated loops), check your `token.stopped` before
-  each request when stopping via `StopToken` if you want zero further outbound
-  calls after a stop.
+  multi-step tasks (e.g., paginated loops), check `current_run().stopped` (or
+  your `token.stopped`) before each request if you want zero further outbound
+  calls after any early stop (`stop_on`, `max_errors`, `timeout`, `StopToken`,
+  or `interrupt="stop"`).
 - **`interrupt="stop"`** (sync collected maps, main thread only): the first
-  Ctrl-C stops the run via an internal token (leaving any caller-passed `stop=`
-  token unmutated) and returns a `RunStatus.CANCELLED` result (honoring
-  `drain=` if set); a second Ctrl-C raises `KeyboardInterrupt` immediately.
-  The previous `SIGINT` handler is always restored on return. Note: with
-  `executor="process"`, a terminal Ctrl-C sends `SIGINT` to the whole process
-  group, interrupting worker processes directly.
+  Ctrl-C stops the run cooperatively (flipping the unified stop state,
+  including any caller-passed `stop=` token) and returns a
+  `RunStatus.CANCELLED` result (honoring `drain=` if set); a second Ctrl-C
+  raises `KeyboardInterrupt` immediately. The previous `SIGINT` handler is
+  always restored on return. Note: with `executor="process"`, a terminal Ctrl-C
+  sends `SIGINT` to the whole process group, interrupting worker processes
+  directly.
+
+## Run Context (`current_run()`) and Fatal Errors (`stop_on=`)
+
+Inside any running task (thread, sequential, or async), `current_run()`
+returns the active `RunContext` (or `None` outside a run):
+
+- **`current_run().limiter`**: the run's active `Limiter` (or `None`). When
+  one item makes several API calls (e.g. fetch profile, then page through
+  history), call `ctx.limiter.wait()` (or `await ctx.limiter.wait_async()`)
+  before each extra request so the real request rate stays inside the quota and
+  shares `Retry-After` pauses.
+- **`current_run().stopped`** and **`current_run().stop(reason=None)`**: live
+  unified stop state. Every early end (`stop_on`, `max_errors`, `timeout`,
+  `StopToken`, `interrupt="stop"`, or `current_run().stop()`) flips both
+  `current_run().stopped` and any caller-passed `StopToken`.
+
+```python
+from pyarallel import RateLimit, current_run, parallel_map
+
+
+def fetch_with_pages(account_id):
+    ctx = current_run()
+    profile = get_profile(account_id)
+    pages = []
+    for page_num in range(1, profile["pages"] + 1):
+        if ctx is not None and ctx.stopped:
+            break
+        if ctx is not None and ctx.limiter is not None:
+            ctx.limiter.wait()
+        pages.append(get_page(account_id, page_num))
+    return pages
+
+
+result = parallel_map(
+    fetch_with_pages,
+    account_ids,
+    workers=8,
+    rate_limit=RateLimit(60, "minute"),
+)
+```
+
+For fatal errors that mean *stop everything now* (a revoked API key, HTTP
+401/403, or a misconfiguration), pass **`stop_on=`** — either a tuple of
+exception types or a predicate callable:
+
+```python
+from pyarallel import Retry, RunStatus, parallel_map
+
+
+result = parallel_map(
+    call_api,
+    items,
+    workers=4,
+    retry=Retry(attempts=5),
+    stop_on=(PermissionError,),
+)
+if result.status is RunStatus.ABORTED and result.stop_error is not None:
+    ...  # first fatal exception is attached to result.stop_error
+```
+
+A `stop_on=` match is **never retried**, immediately flips the unified stop
+state so admission halts and sleeping workers wake up, marks the run
+`RunStatus.ABORTED`, and attaches the triggering exception to
+`result.stop_error`.
 
 A token is a latch, not a pulse — once stopped, every run given it cancels
 immediately; use a fresh token per campaign.

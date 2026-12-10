@@ -39,6 +39,7 @@ from collections.abc import (
 )
 from typing import Any, Unpack, cast, overload
 
+from ._run import StopOn
 from .aio import (
     AsyncMapOptions,
     AsyncStarmapOptions,
@@ -157,6 +158,7 @@ class _ParallelFunc[**P, R]:
         clock: Clock | None = None,
         window_size: int | None = None,
         max_errors: int | None = None,
+        stop_on: StopOn | None = None,
         on_progress: Callable[[int, int], None] | None = None,
         on_result: Callable[[ItemResult[R]], None] | None = None,
     ) -> None:
@@ -178,6 +180,7 @@ class _ParallelFunc[**P, R]:
             "clock": clock,
             "window_size": window_size,
             "max_errors": max_errors,
+            "stop_on": stop_on,
             "on_progress": on_progress,
             "on_result": on_result,
         }
@@ -305,6 +308,7 @@ def parallel[R](
     clock: Clock | None = None,
     window_size: int | None = None,
     max_errors: int | None = None,
+    stop_on: StopOn | None = None,
     on_progress: Callable[[int, int], None] | None = None,
     on_result: Callable[[ItemResult[R]], None],
 ) -> _ResultParallelDecorator[R]: ...
@@ -323,6 +327,7 @@ def parallel(
     clock: Clock | None = None,
     window_size: int | None = None,
     max_errors: int | None = None,
+    stop_on: StopOn | None = None,
     on_progress: Callable[[int, int], None] | None = None,
     on_result: None = None,
 ) -> _ParallelDecorator: ...
@@ -340,6 +345,7 @@ def parallel(
     clock: Clock | None = None,
     window_size: int | None = None,
     max_errors: int | None = None,
+    stop_on: StopOn | None = None,
     on_progress: Callable[[int, int], None] | None = None,
     on_result: Callable[[ItemResult[Any]], None] | None = None,
 ) -> Any:
@@ -381,6 +387,7 @@ def parallel(
         "clock": clock,
         "window_size": window_size,
         "max_errors": max_errors,
+        "stop_on": stop_on,
         "on_progress": on_progress,
         "on_result": on_result,
     }
@@ -455,6 +462,7 @@ class _AsyncParallelFunc[**P, R]:
         clock: Clock | None = None,
         window_size: int | None = None,
         max_errors: int | None = None,
+        stop_on: StopOn | None = None,
         on_progress: Callable[[int, int], None] | None = None,
         on_result: Callable[[ItemResult[R]], None] | None = None,
     ) -> None:
@@ -470,6 +478,7 @@ class _AsyncParallelFunc[**P, R]:
             "clock": clock,
             "window_size": window_size,
             "max_errors": max_errors,
+            "stop_on": stop_on,
             "on_progress": on_progress,
             "on_result": on_result,
         }
@@ -609,6 +618,7 @@ def async_parallel[R](
     clock: Clock | None = None,
     window_size: int | None = None,
     max_errors: int | None = None,
+    stop_on: StopOn | None = None,
     on_progress: Callable[[int, int], None] | None = None,
     on_result: Callable[[ItemResult[R]], None],
 ) -> _ResultAsyncParallelDecorator[R]: ...
@@ -626,6 +636,7 @@ def async_parallel(
     clock: Clock | None = None,
     window_size: int | None = None,
     max_errors: int | None = None,
+    stop_on: StopOn | None = None,
     on_progress: Callable[[int, int], None] | None = None,
     on_result: None = None,
 ) -> _AsyncParallelDecorator: ...
@@ -642,6 +653,7 @@ def async_parallel(
     clock: Clock | None = None,
     window_size: int | None = None,
     max_errors: int | None = None,
+    stop_on: StopOn | None = None,
     on_progress: Callable[[int, int], None] | None = None,
     on_result: Callable[[ItemResult[Any]], None] | None = None,
 ) -> Any:
@@ -668,6 +680,7 @@ def async_parallel(
         "clock": clock,
         "window_size": window_size,
         "max_errors": max_errors,
+        "stop_on": stop_on,
         "on_progress": on_progress,
         "on_result": on_result,
     }

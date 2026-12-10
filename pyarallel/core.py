@@ -43,17 +43,21 @@ from ._procexec import (
     _resolve_process_target,
 )
 from ._run import (
+    StopOn,
     _mark_timeout_indices,
+    _matches_stop_on,
     _progress_total,
     _RunStop,
     _timeout_failure,
     _total_if_known,
     _validate_max_errors,
+    _validate_stop_on,
     _validate_timeout,
 )
 from .breaker import KeyedBreaker, _format_breaker_reason
 from .checkpoint import _open_checkpoint
 from .clock import _SYSTEM_CLOCK, Clock
+from .context import _CURRENT_RUN, RunContext
 from .limiter import Limiter, _as_limiter
 from .policies import RateLimit, Retry
 from .result import (
@@ -96,6 +100,7 @@ class SyncMapOptions(TypedDict, total=False):
     checkpoint_key: Callable[[Any], str | int | bytes] | None
     checkpoint_version: str | int | bytes | tuple[str | int | bytes, ...] | None
     max_errors: int | None
+    stop_on: StopOn | None
     stop: StopToken | None
     drain: float | None
     interrupt: InterruptMode
@@ -118,6 +123,7 @@ class SyncStarmapOptions(TypedDict, total=False):
     window_size: int | None
     retry: Retry | None
     item_key: Callable[[tuple[Any, ...]], str | int | bytes] | None
+    stop_on: StopOn | None
     drain: float | None
     interrupt: InterruptMode
     breaker: KeyedBreaker | None
@@ -139,10 +145,19 @@ class SyncStreamOptions(TypedDict, total=False):
     ordered: bool | None
     on_progress: Callable[[int, int], None] | None
     max_errors: int | None
+    stop_on: StopOn | None
     clock: Clock | None
     sequential: bool | None
     worker_init: Callable[[], None] | None
     max_tasks_per_worker: int | None
+
+
+def _stop_outcome_error(halt: _RunStop | None, msg: str) -> Exception:
+    if halt is not None and halt.aborted:
+        return Aborted(msg)
+    if halt is not None and halt.timed_out:
+        return TimeoutError(msg)
+    return Cancelled(msg)
 
 
 def _execute_outcome(
@@ -153,6 +168,8 @@ def _execute_outcome(
     stop: StopToken | None = None,
     breaker: KeyedBreaker | None = None,
     clock: Clock | None = None,
+    stop_on: StopOn | None = None,
+    halt: _RunStop | None = None,
 ) -> _Outcome:
     """Run one item to its final outcome, counting attempts and timing.
 
@@ -173,6 +190,7 @@ def _execute_outcome(
     attempts = retry.attempts if retry is not None else 1
     last_exc: Exception | None = None
     last_refused = False
+    last_fatal = False
     made = 0
     stop_wait = stop._wait if stop is not None else None
     eff_clock: Clock = (
@@ -187,13 +205,13 @@ def _execute_outcome(
     now_fn = time.perf_counter if eff_clock is _SYSTEM_CLOCK else eff_clock.now
     start = now_fn()
     if stop is not None and stop.stopped:
-        return _Outcome(None, Cancelled("cancelled by StopToken"), 0, 0.0)
+        return _Outcome(None, _stop_outcome_error(halt, "stopped before start"), 0, 0.0)
     for attempt in range(attempts):
         if attempt > 0:
             if stop is not None and stop.stopped:
                 return _Outcome(
                     None,
-                    Cancelled("cancelled before retry"),
+                    _stop_outcome_error(halt, "stopped before retry"),
                     made,
                     now_fn() - start,
                 )
@@ -202,7 +220,7 @@ def _execute_outcome(
             ):
                 return _Outcome(
                     None,
-                    Cancelled("cancelled while waiting to retry"),
+                    _stop_outcome_error(halt, "stopped while waiting to retry"),
                     made,
                     now_fn() - start,
                 )
@@ -212,6 +230,13 @@ def _execute_outcome(
             value = fn(item)
         except Exception as exc:
             last_exc = exc
+            if _matches_stop_on(stop_on, exc):
+                # Fatal stop_on error wins over both Retry and KeyedBreaker:
+                # never retry, and trip the unified stop state immediately.
+                last_fatal = True
+                if halt is not None:
+                    halt.stop(RunStatus.ABORTED, error=exc)
+                break
             if breaker is not None and breaker._matches_refusal(exc):
                 # Breaker refusal classification always wins over Retry:
                 # never keep knocking on a refusing target.
@@ -242,7 +267,9 @@ def _execute_outcome(
                         if stop_wait(delay):
                             return _Outcome(
                                 None,
-                                Cancelled("cancelled during retry backoff"),
+                                _stop_outcome_error(
+                                    halt, "stopped during retry backoff"
+                                ),
                                 made,
                                 now_fn() - start,
                             )
@@ -250,7 +277,9 @@ def _execute_outcome(
                         if stop is not None and stop.stopped:
                             return _Outcome(
                                 None,
-                                Cancelled("cancelled during retry backoff"),
+                                _stop_outcome_error(
+                                    halt, "stopped during retry backoff"
+                                ),
                                 made,
                                 now_fn() - start,
                             )
@@ -259,7 +288,14 @@ def _execute_outcome(
             if limiter is not None:
                 limiter._on_success()
             return _Outcome(value, None, made, now_fn() - start)
-    return _Outcome(None, last_exc, made, now_fn() - start, refused=last_refused)
+    return _Outcome(
+        None,
+        last_exc,
+        made,
+        now_fn() - start,
+        refused=last_refused,
+        fatal=last_fatal,
+    )
 
 
 def _validate_common(
@@ -539,6 +575,8 @@ def _build_task_fn(
     stop: StopToken | None = None,
     breaker: KeyedBreaker | None = None,
     clock: Clock | None = None,
+    stop_on: StopOn | None = None,
+    halt: _RunStop | None = None,
 ) -> Callable[..., _Outcome]:
     """Compose the per-item callable: process-safe target, then execution.
 
@@ -563,6 +601,16 @@ def _build_task_fn(
                     "functions, not lambdas or closures. Alternatively use "
                     "executor='thread'."
                 ) from exc
+        if stop_on is not None:
+            try:
+                pickle.dumps(stop_on)
+            except Exception as exc:
+                raise ValueError(
+                    f"This stop_on= cannot be pickled for executor={executor!r} "
+                    "— pass a tuple of exception classes or a module-level "
+                    "function, not a lambda or closure. Alternatively use "
+                    "executor='thread'."
+                ) from exc
         resolved = _resolve_process_target(fn)
         if executor == "interpreter":
             _reject_interpreter_main_target(fn, resolved)
@@ -581,6 +629,8 @@ def _build_task_fn(
         stop=stop if executor == "thread" else None,
         breaker=breaker if executor == "thread" else None,
         clock=clock if executor == "thread" else None,
+        stop_on=stop_on,
+        halt=halt if executor == "thread" else None,
     )
 
 
@@ -601,6 +651,7 @@ def parallel_map[T, R](
     checkpoint_key: Callable[[T], str | int | bytes] | None = None,
     checkpoint_version: str | int | bytes | tuple[str | int | bytes, ...] | None = None,
     max_errors: int | None = None,
+    stop_on: StopOn | None = None,
     stop: StopToken | None = None,
     drain: float | None = None,
     interrupt: InterruptMode = "raise",
@@ -720,6 +771,7 @@ def parallel_map[T, R](
     """
     _validate_common(workers, executor, window_size, timeout)
     _validate_max_errors(max_errors)
+    _validate_stop_on(stop_on)
     _validate_timeout(drain, "drain")
     _validate_interrupt(interrupt)
     _validate_clock(clock, executor, sequential, retry, rate_limit, breaker)
@@ -752,7 +804,9 @@ def parallel_map[T, R](
                 checkpoint_key=checkpoint_key,
                 checkpoint_version=checkpoint_version,
                 max_errors=max_errors,
+                stop_on=stop_on,
                 stop=effective_stop,
+                caller_stop=stop,
                 breaker=breaker,
                 clock=clock,
                 worker_init=worker_init,
@@ -774,7 +828,9 @@ def parallel_map[T, R](
             checkpoint_key=checkpoint_key,
             checkpoint_version=checkpoint_version,
             max_errors=max_errors,
+            stop_on=stop_on,
             stop=effective_stop,
+            caller_stop=stop,
             drain=drain,
             breaker=breaker,
             clock=clock,
@@ -800,7 +856,9 @@ def _collected_map(
     checkpoint_key: Callable[[Any], str | int | bytes] | None,
     checkpoint_version: Any = None,
     max_errors: int | None,
+    stop_on: StopOn | None = None,
     stop: StopToken | None = None,
+    caller_stop: StopToken | None = None,
     drain: float | None = None,
     breaker: KeyedBreaker | None = None,
     clock: Clock | None = None,
@@ -820,7 +878,12 @@ def _collected_map(
     """
     eff_clock = clock if clock is not None else _SYSTEM_CLOCK
     bucket = _as_limiter(rate_limit, clock=clock)
-    task_fn = _build_task_fn(fn, executor, retry, bucket, stop, breaker, clock)
+    run_stop = stop if stop is not None else StopToken()
+    run_ctx = RunContext(limiter=bucket, token=run_stop, caller_stop=caller_stop)
+    halt = _RunStop(on_stop=run_ctx.stop)
+    task_fn = _build_task_fn(
+        fn, executor, retry, bucket, run_stop, breaker, clock, stop_on, halt
+    )
     window = (
         window_size
         if window_size is not None
@@ -850,7 +913,6 @@ def _collected_map(
     published: set[Future[_Outcome]] = set()
     completed = 0
     failures = 0
-    halt = _RunStop()
     deadline = (eff_clock.now() + timeout) if timeout is not None else None
 
     store = (
@@ -920,7 +982,7 @@ def _collected_map(
             # without ever reaching a wait — the deadline must bind here
             # too, or a checkpoint-heavy run ignores timeout= entirely.
             # Stop first: a user's cancel beats the clock.
-            if stop is not None and stop.stopped:
+            if run_stop.stopped:
                 halt.stop(RunStatus.CANCELLED)
                 return False
             if deadline is not None and eff_clock.now() >= deadline:
@@ -963,8 +1025,10 @@ def _collected_map(
                 continue  # cached — keep looking for work to admit
             # Key evaluation and checkpoint lookup are admission work. A stop
             # that lands during either must prevent the live task from starting.
-            if stop is not None and stop.stopped:
-                results[idx] = _Failure(Cancelled("cancelled by StopToken"))
+            if run_stop.stopped:
+                results[idx] = _Failure(
+                    _stop_outcome_error(halt, "cancelled by StopToken")
+                )
                 halt.stop(RunStatus.CANCELLED)
                 return False
             if deadline is not None and eff_clock.now() >= deadline:
@@ -991,15 +1055,17 @@ def _collected_map(
                     if deadline is not None
                     else None
                 )
-                stop_wait = stop._wait if stop is not None else None
+                stop_wait = run_stop._wait
                 if not bucket._wait_interruptible(timeout=budget, stop_wait=stop_wait):
                     if breaker is not None and idx in breaker_probe:
                         bkey_p, is_p = breaker_probe.pop(idx)
                         if is_p:
                             breaker._on_probe_aborted(bkey_p)
-                    if stop is not None and stop.stopped:
+                    if run_stop.stopped:
                         results[idx] = _Failure(
-                            Cancelled("cancelled while waiting for a rate-limit slot")
+                            _stop_outcome_error(
+                                halt, "cancelled while waiting for a rate-limit slot"
+                            )
                         )
                         halt.stop(RunStatus.CANCELLED)
                     else:
@@ -1053,7 +1119,23 @@ def _collected_map(
             error = outcome.error
             meta[idx] = (outcome.attempts, outcome.duration)
         if error is not None:
-            if stop is not None and stop.stopped and isinstance(error, Cancelled):
+            if outcome is not None and outcome.fatal:
+                if breaker is not None and idx in breaker_probe:
+                    bkey_p, is_p = breaker_probe.pop(idx)
+                    if is_p:
+                        breaker._on_probe_aborted(bkey_p)
+                results[idx] = _Failure(error)
+                failures += 1
+                halt.stop(RunStatus.ABORTED, error=error)
+                return
+            if run_stop.stopped and (
+                isinstance(error, Cancelled)
+                or (
+                    outcome is not None
+                    and outcome.attempts == 0
+                    and isinstance(error, (Aborted, TimeoutError))
+                )
+            ):
                 if breaker is not None and idx in breaker_probe:
                     bkey_p, is_p = breaker_probe.pop(idx)
                     if is_p:
@@ -1099,7 +1181,12 @@ def _collected_map(
     # mid-fill (max_errors) and so progress stays timely while a rate
     # limiter stretches the fill over seconds. Without either, filling
     # is fast and the sweep is only an O(window) scan per admission.
-    sweep_mid_fill = max_errors is not None or bucket is not None or breaker is not None
+    sweep_mid_fill = (
+        max_errors is not None
+        or stop_on is not None
+        or bucket is not None
+        or breaker is not None
+    )
 
     # THE DRIVER LOOP — one lap:
     #
@@ -1120,11 +1207,12 @@ def _collected_map(
     # is what the v0.5/v0.6 review races were about. The aftermath below
     # the loop fills unresolved slots according to the stop reason and
     # never touches the source again (no-drain).
+    ctx_token = _CURRENT_RUN.set(run_ctx)
     try:
         while True:
             # Stop first, then deadline — an already-stopped token or
             # already-expired timeout must not admit any work at all.
-            if stop is not None and stop.stopped:
+            if run_stop.stopped:
                 halt.stop(RunStatus.CANCELLED)
                 break
             if deadline is not None and eff_clock.now() >= deadline:
@@ -1158,17 +1246,14 @@ def _collected_map(
                 wait_timeout: float | None = None
                 if deadline is not None and eff_clock is _SYSTEM_CLOCK:
                     wait_timeout = max(0.0, deadline - eff_clock.now())
-                if stop is not None:
-                    wait_timeout = (
-                        0.1 if wait_timeout is None else min(wait_timeout, 0.1)
-                    )
+                wait_timeout = 0.1 if wait_timeout is None else min(wait_timeout, 0.1)
                 try:
                     event = completions.get(timeout=wait_timeout)
                 except queue.Empty:
                     event = None
                 if event is not None:
                     break
-                if stop is not None and stop.stopped:
+                if run_stop.stopped:
                     halt.stop(RunStatus.CANCELLED)
                     break
                 if deadline is not None and eff_clock.now() >= deadline:
@@ -1223,7 +1308,11 @@ def _collected_map(
                     meta.append((0, 0.0))
                     keys.append(None)
         elif halt.aborted:
-            reason = f"aborted after {failures} failures (max_errors={max_errors})"
+            reason = (
+                f"aborted by stop_on ({type(halt.error).__name__})"
+                if halt.error is not None
+                else f"aborted after {failures} failures (max_errors={max_errors})"
+            )
             for idx in unresolved:
                 if results[idx] is _PENDING:
                     results[idx] = _Failure(Aborted(reason))
@@ -1259,8 +1348,11 @@ def _collected_map(
         pool.shutdown(wait=wait_for_pool, cancel_futures=stopped)
         if store is not None:
             store.close()
+        _CURRENT_RUN.reset(ctx_token)
 
-    return ParallelResult(results, status=halt.status, meta=meta, keys=keys)
+    return ParallelResult(
+        results, status=halt.status, meta=meta, keys=keys, stop_error=halt.error
+    )
 
 
 def _sequential_collected_map(
@@ -1277,7 +1369,9 @@ def _sequential_collected_map(
     checkpoint_key: Callable[[Any], str | int | bytes] | None,
     checkpoint_version: Any = None,
     max_errors: int | None,
+    stop_on: StopOn | None = None,
     stop: StopToken | None = None,
+    caller_stop: StopToken | None = None,
     breaker: KeyedBreaker | None = None,
     clock: Clock | None = None,
     worker_init: Callable[[], None] | None,
@@ -1292,7 +1386,12 @@ def _sequential_collected_map(
     """
     eff_clock = clock if clock is not None else _SYSTEM_CLOCK
     bucket = _as_limiter(rate_limit, clock=clock)
-    task_fn = _build_task_fn(fn, "thread", retry, bucket, stop, breaker, clock)
+    run_stop = stop if stop is not None else StopToken()
+    run_ctx = RunContext(limiter=bucket, token=run_stop, caller_stop=caller_stop)
+    halt = _RunStop(on_stop=run_ctx.stop)
+    task_fn = _build_task_fn(
+        fn, "thread", retry, bucket, run_stop, breaker, clock, stop_on, halt
+    )
     total = _total_if_known(items)
     deadline = (eff_clock.now() + timeout) if timeout is not None else None
     results: list[Any] = []
@@ -1303,7 +1402,6 @@ def _sequential_collected_map(
     keys: list[str | int | bytes | None] = []
     completed = 0
     failures = 0
-    halt = _RunStop()
 
     store = (
         _open_checkpoint(checkpoint, fn, checkpoint_key, checkpoint_version)
@@ -1313,9 +1411,10 @@ def _sequential_collected_map(
     if worker_init is not None:
         worker_init()
 
+    ctx_token = _CURRENT_RUN.set(run_ctx)
     try:
         for idx, item in enumerate(items):
-            if stop is not None and stop.stopped:
+            if run_stop.stopped:
                 halt.stop(RunStatus.CANCELLED)
                 break
             if deadline is not None and eff_clock.now() >= deadline:
@@ -1342,8 +1441,10 @@ def _sequential_collected_map(
                 if on_progress:
                     on_progress(completed, _progress_total(total, results))
                 continue
-            if stop is not None and stop.stopped:
-                results[idx] = _Failure(Cancelled("cancelled by StopToken"))
+            if run_stop.stopped:
+                results[idx] = _Failure(
+                    _stop_outcome_error(halt, "cancelled by StopToken")
+                )
                 halt.stop(RunStatus.CANCELLED)
                 break
             if deadline is not None and eff_clock.now() >= deadline:
@@ -1378,14 +1479,15 @@ def _sequential_collected_map(
                         if deadline is not None
                         else None
                     )
-                    stop_wait = stop._wait if stop is not None else None
+                    stop_wait = run_stop._wait
                     if not bucket._wait_interruptible(
                         timeout=budget, stop_wait=stop_wait
                     ):
-                        if stop is not None and stop.stopped:
+                        if run_stop.stopped:
                             results[idx] = _Failure(
-                                Cancelled(
-                                    "cancelled while waiting for a rate-limit slot"
+                                _stop_outcome_error(
+                                    halt,
+                                    "cancelled while waiting for a rate-limit slot",
                                 )
                             )
                             halt.stop(RunStatus.CANCELLED)
@@ -1402,15 +1504,15 @@ def _sequential_collected_map(
                     break
                 outcome = task_fn(item)
                 meta[idx] = (outcome.attempts, outcome.duration)
-                if (
-                    stop is not None
-                    and stop.stopped
-                    and isinstance(outcome.error, Cancelled)
-                ):
+                if outcome.fatal and outcome.error is not None:
+                    results[idx] = _Failure(outcome.error)
+                    failures += 1
+                    halt.stop(RunStatus.ABORTED, error=outcome.error)
+                elif run_stop.stopped and isinstance(outcome.error, Cancelled):
                     results[idx] = _Failure(outcome.error)
                     halt.stop(RunStatus.CANCELLED)
                     break
-                if outcome.error is not None:
+                elif outcome.error is not None:
                     if breaker is not None and seq_bkey is not None:
                         breaker._on_exception(
                             seq_bkey,
@@ -1444,6 +1546,11 @@ def _sequential_collected_map(
                 )
             if on_progress:
                 on_progress(completed, _progress_total(total, results))
+            if halt.stopped:
+                break
+            if run_stop.stopped:
+                halt.stop(RunStatus.CANCELLED)
+                break
             if max_errors is not None and failures >= max_errors:
                 halt.stop(RunStatus.ABORTED)
                 break
@@ -1464,7 +1571,11 @@ def _sequential_collected_map(
             meta.extend((0, 0.0) for _ in range(pad))
             keys.extend(None for _ in range(pad))
         elif halt.aborted and total is not None:
-            reason = f"aborted after {failures} failures (max_errors={max_errors})"
+            reason = (
+                f"aborted by stop_on ({type(halt.error).__name__})"
+                if halt.error is not None
+                else f"aborted after {failures} failures (max_errors={max_errors})"
+            )
             pad = total - len(results)
             results.extend(_Failure(Aborted(reason)) for _ in range(pad))
             meta.extend((0, 0.0) for _ in range(pad))
@@ -1472,8 +1583,11 @@ def _sequential_collected_map(
     finally:
         if store is not None:
             store.close()
+        _CURRENT_RUN.reset(ctx_token)
 
-    return ParallelResult(results, status=halt.status, meta=meta, keys=keys)
+    return ParallelResult(
+        results, status=halt.status, meta=meta, keys=keys, stop_error=halt.error
+    )
 
 
 def _sequential_iter(
@@ -1485,29 +1599,45 @@ def _sequential_iter(
     item_key: Callable[[Any], str | int | bytes] | None,
     on_progress: Callable[[int, int], None] | None,
     max_errors: int | None,
+    stop_on: StopOn | None = None,
     clock: Clock | None = None,
     worker_init: Callable[[], None] | None,
 ) -> Iterator[ItemResult[Any]]:
     """Streaming twin of the debug engine — inline, inherently ordered."""
     bucket = _as_limiter(rate_limit, clock=clock)
-    task_fn = _build_task_fn(fn, "thread", retry, bucket, clock=clock)
+    run_stop = StopToken()
+    run_ctx = RunContext(limiter=bucket, token=run_stop)
+    halt = _RunStop(on_stop=run_ctx.stop)
+    task_fn = _build_task_fn(
+        fn, "thread", retry, bucket, run_stop, clock=clock, stop_on=stop_on, halt=halt
+    )
     total = _total_if_known(items)
     if worker_init is not None:
         worker_init()
     failures = 0
     for idx, item in enumerate(items):
+        if halt.stopped or run_stop.stopped:
+            return
         key = _validate_item_key(item_key(item)) if item_key is not None else None
-        if bucket:
-            bucket.wait()
-        outcome = task_fn(item)
+        if bucket and not bucket._wait_interruptible(stop_wait=run_stop._wait):
+            return
+        # Scope current_run() strictly to task execution, never across yield.
+        ctx_token = _CURRENT_RUN.set(run_ctx)
+        try:
+            outcome = task_fn(item)
+        finally:
+            _CURRENT_RUN.reset(ctx_token)
         result = _item_result(idx, outcome, key=key)
         if on_progress:
             done = idx + 1
             on_progress(done, total if total is not None else done)
         yield result
+        if outcome.fatal or halt.stopped or run_stop.stopped:
+            return
         if not result.ok:
             failures += 1
             if max_errors is not None and failures >= max_errors:
+                run_ctx.stop()
                 return
 
 
@@ -1529,6 +1659,7 @@ def parallel_starmap[R](
     window_size: int | None = None,
     retry: Retry | None = None,
     item_key: Callable[[tuple[Any, ...]], str | int | bytes] | None = None,
+    stop_on: StopOn | None = None,
     drain: float | None = None,
     interrupt: InterruptMode = "raise",
     breaker: KeyedBreaker | None = None,
@@ -1547,6 +1678,16 @@ def parallel_starmap[R](
         parallel_starmap(add, [(1, 2), (3, 4)])  # [3, 7]
     """
     if executor in ("process", "interpreter"):
+        if stop_on is not None:
+            try:
+                pickle.dumps(stop_on)
+            except Exception as exc:
+                raise ValueError(
+                    f"This stop_on= cannot be pickled for executor={executor!r} "
+                    "— pass a tuple of exception classes or a module-level "
+                    "function, not a lambda or closure. Alternatively use "
+                    "executor='thread'."
+                ) from exc
         resolved = _resolve_process_target(fn)
         # The wrapper below hides fn's qualname from _build_task_fn, so the
         # interpreter __main__ rejection must happen here. Sequential runs
@@ -1571,6 +1712,7 @@ def parallel_starmap[R](
                 window_size=window_size,
                 retry=retry,
                 item_key=item_key,
+                stop_on=stop_on,
                 drain=drain,
                 interrupt=interrupt,
                 breaker=breaker,
@@ -1596,6 +1738,7 @@ def parallel_starmap[R](
         window_size=window_size,
         retry=retry,
         item_key=item_key,
+        stop_on=stop_on,
         drain=drain,
         interrupt=interrupt,
         breaker=breaker,
@@ -1619,6 +1762,7 @@ def parallel_iter[T, R](
     ordered: bool = False,
     on_progress: Callable[[int, int], None] | None = None,
     max_errors: int | None = None,
+    stop_on: StopOn | None = None,
     clock: Clock | None = None,
     sequential: bool = False,
     worker_init: Callable[[], None] | None = None,
@@ -1690,6 +1834,7 @@ def parallel_iter[T, R](
     """
     _validate_common(workers, executor, window_size)
     _validate_max_errors(max_errors)
+    _validate_stop_on(stop_on)
     _validate_clock(clock, executor, sequential, retry, rate_limit)
     if not sequential:
         _validate_worker_options(executor, worker_init, max_tasks_per_worker)
@@ -1703,13 +1848,19 @@ def parallel_iter[T, R](
             item_key=item_key,
             on_progress=on_progress,
             max_errors=max_errors,
+            stop_on=stop_on,
             clock=clock,
             worker_init=worker_init,
         )
         return
 
     bucket = _as_limiter(rate_limit, clock=clock)
-    task_fn = _build_task_fn(fn, executor, retry, bucket, clock=clock)
+    run_stop = StopToken()
+    run_ctx = RunContext(limiter=bucket, token=run_stop)
+    halt = _RunStop(on_stop=run_ctx.stop)
+    task_fn = _build_task_fn(
+        fn, executor, retry, bucket, run_stop, clock=clock, stop_on=stop_on, halt=halt
+    )
     window = (
         window_size
         if window_size is not None
@@ -1730,15 +1881,23 @@ def parallel_iter[T, R](
 
     def _submit_next() -> bool:
         nonlocal seen
+        if halt.stopped or run_stop.stopped:
+            return False
         try:
             idx, item = next(source)
         except StopIteration:
             return False
         seen += 1
         keys[idx] = _validate_item_key(item_key(item)) if item_key is not None else None
-        if bucket:
-            bucket.wait()
-        in_flight[_submit_task(pool, executor, task_fn, item)] = idx
+        if bucket and not bucket._wait_interruptible(stop_wait=run_stop._wait):
+            return False
+        if halt.stopped or run_stop.stopped:
+            return False
+        ctx_token = _CURRENT_RUN.set(run_ctx)
+        try:
+            in_flight[_submit_task(pool, executor, task_fn, item)] = idx
+        finally:
+            _CURRENT_RUN.reset(ctx_token)
         return True
 
     def _failures_pending() -> int:
@@ -1761,17 +1920,26 @@ def parallel_iter[T, R](
         # window. Gating admission on the sum (not on completions) is what
         # keeps ordered mode bounded when a straggler blocks the buffer.
         while len(in_flight) + len(buffered) < window:
+            if halt.stopped or run_stop.stopped:
+                return
             if max_errors is not None and failures + _failures_pending() >= max_errors:
                 return  # aborting — no new work
             if not _submit_next():
                 return
 
+    fatal_indices: set[int] = set()
+
     def _yield_ends_stream(item_result: ItemResult[R]) -> bool:
         nonlocal yielded_failures
+        if item_result.index in fatal_indices:
+            return True
         if item_result.ok or max_errors is None:
             return False
         yielded_failures += 1
-        return yielded_failures >= max_errors
+        if yielded_failures >= max_errors:
+            run_ctx.stop()
+            return True
+        return False
 
     try:
         _admit()
@@ -1782,7 +1950,11 @@ def parallel_iter[T, R](
                 key = keys.pop(idx)
                 result: ItemResult[R]
                 try:
-                    result = _item_result(idx, future.result(), key=key)
+                    outcome = future.result()
+                    if outcome.fatal and outcome.error is not None:
+                        fatal_indices.add(idx)
+                        halt.stop(RunStatus.ABORTED, error=outcome.error)
+                    result = _item_result(idx, outcome, key=key)
                 except Exception as exc:
                     result = ItemResult(idx, error=exc, key=key)
                 if not result.ok:
@@ -1796,6 +1968,8 @@ def parallel_iter[T, R](
                     yield result
                     if _yield_ends_stream(result):
                         return
+                    if run_stop.stopped and not fatal_indices:
+                        return
                     _admit()
             if ordered:
                 while next_yield in buffered:
@@ -1804,6 +1978,8 @@ def parallel_iter[T, R](
                     yield ordered_result
                     if _yield_ends_stream(ordered_result):
                         return
+                if run_stop.stopped and not buffered:
+                    return
                 _admit()
     finally:
         # Runs on exhaustion, on caller break (generator close), and when

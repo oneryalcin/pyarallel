@@ -18,10 +18,12 @@ from pyarallel import (
     ParallelResult,
     RateLimit,
     Retry,
+    RunContext,
     async_parallel,
     async_parallel_iter,
     async_parallel_map,
     checkpoint_info,
+    current_run,
     parallel,
     parallel_iter,
     parallel_map,
@@ -35,10 +37,18 @@ def check_clock_protocol() -> None:
     _lim = Limiter(RateLimit(10), clock=clock)
     _ret = Retry(attempts=2, clock=clock)
     _brk = KeyedBreaker(key=str, trip_on=lambda _e: True, clock=clock)
-    assert_type(
-        parallel_map(lambda x: x, [1], rate_limit=_lim, retry=_ret, clock=clock),
-        ParallelResult[int],
+    ctx = current_run()
+    assert_type(ctx, RunContext | None)
+    res = parallel_map(
+        lambda x: x,
+        [1],
+        rate_limit=_lim,
+        retry=_ret,
+        clock=clock,
+        stop_on=(ValueError,),
     )
+    assert_type(res, ParallelResult[int])
+    assert_type(res.stop_error, Exception | None)
 
 
 def check_checkpoint_info() -> None:

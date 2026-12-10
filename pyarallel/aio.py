@@ -26,17 +26,21 @@ from pathlib import Path
 from typing import Any, TypedDict
 
 from ._run import (
+    StopOn,
     _mark_timeout_indices,
+    _matches_stop_on,
     _progress_total,
     _RunStop,
     _timeout_failure,
     _total_if_known,
     _validate_max_errors,
+    _validate_stop_on,
     _validate_timeout,
 )
 from .breaker import KeyedBreaker, _format_breaker_reason
 from .checkpoint import _open_checkpoint
 from .clock import _SYSTEM_CLOCK, Clock
+from .context import _CURRENT_RUN, RunContext
 from .limiter import Limiter, _as_limiter
 from .policies import RateLimit, Retry
 from .result import (
@@ -116,6 +120,7 @@ class AsyncMapOptions(TypedDict, total=False):
     checkpoint_key: Callable[[Any], str | int | bytes] | None
     checkpoint_version: str | int | bytes | tuple[str | int | bytes, ...] | None
     max_errors: int | None
+    stop_on: StopOn | None
     stop: StopToken | None
     drain: float | None
     breaker: KeyedBreaker | None
@@ -134,6 +139,7 @@ class AsyncStarmapOptions(TypedDict, total=False):
     window_size: int | None
     retry: Retry | None
     item_key: Callable[[tuple[Any, ...]], str | int | bytes] | None
+    stop_on: StopOn | None
     drain: float | None
     breaker: KeyedBreaker | None
     clock: Clock | None
@@ -151,6 +157,7 @@ class AsyncStreamOptions(TypedDict, total=False):
     ordered: bool | None
     on_progress: Callable[[int, int], None] | None
     max_errors: int | None
+    stop_on: StopOn | None
     clock: Clock | None
 
 
@@ -195,6 +202,8 @@ async def _async_execute_outcome(
     breaker: KeyedBreaker | None = None,
     clock: Clock | None = None,
     deadline: float | None = None,
+    stop_on: StopOn | None = None,
+    halt: _RunStop | None = None,
 ) -> _Outcome:
     """Run one async item to its final outcome, counting attempts and timing.
 
@@ -212,6 +221,7 @@ async def _async_execute_outcome(
     attempts = retry.attempts if retry is not None else 1
     last_exc: Exception | None = None
     last_refused = False
+    last_fatal = False
     made = 0
     eff_clock: Clock = (
         clock
@@ -242,6 +252,11 @@ async def _async_execute_outcome(
                 value = await fn(item)
         except Exception as exc:
             last_exc = exc
+            if _matches_stop_on(stop_on, exc):
+                last_fatal = True
+                if halt is not None:
+                    halt.stop(RunStatus.ABORTED, error=exc)
+                break
             if breaker is not None and breaker._matches_refusal(exc):
                 last_refused = True
                 break
@@ -277,7 +292,14 @@ async def _async_execute_outcome(
             if limiter is not None:
                 limiter._on_success()
             return _Outcome(value, None, made, now_fn() - start)
-    return _Outcome(None, last_exc, made, now_fn() - start, refused=last_refused)
+    return _Outcome(
+        None,
+        last_exc,
+        made,
+        now_fn() - start,
+        refused=last_refused,
+        fatal=last_fatal,
+    )
 
 
 async def async_parallel_map[T, R](
@@ -297,6 +319,7 @@ async def async_parallel_map[T, R](
     checkpoint_key: Callable[[T], str | int | bytes] | None = None,
     checkpoint_version: str | int | bytes | tuple[str | int | bytes, ...] | None = None,
     max_errors: int | None = None,
+    stop_on: StopOn | None = None,
     stop: StopToken | None = None,
     drain: float | None = None,
     breaker: KeyedBreaker | None = None,
@@ -380,6 +403,7 @@ async def async_parallel_map[T, R](
     _validate_timeout(task_timeout, "task_timeout")
     _validate_timeout(drain, "drain")
     _validate_max_errors(max_errors)
+    _validate_stop_on(stop_on)
     _validate_async_clock(clock, retry, rate_limit, breaker)
     if checkpoint_version is not None and checkpoint is None:
         raise ValueError("checkpoint_version requires checkpoint=")
@@ -402,6 +426,7 @@ async def async_parallel_map[T, R](
         checkpoint_key=checkpoint_key,
         checkpoint_version=checkpoint_version,
         max_errors=max_errors,
+        stop_on=stop_on,
         stop=stop,
         drain=drain,
         breaker=breaker,
@@ -426,6 +451,7 @@ async def _async_collected_map(
     checkpoint_key: Callable[[Any], str | int | bytes] | None,
     checkpoint_version: Any = None,
     max_errors: int | None,
+    stop_on: StopOn | None = None,
     stop: StopToken | None = None,
     drain: float | None = None,
     breaker: KeyedBreaker | None = None,
@@ -460,7 +486,9 @@ async def _async_collected_map(
     completed = 0
     failures = 0
     source_exhausted = False
-    halt = _RunStop()
+    run_stop = stop if stop is not None else StopToken()
+    run_ctx = RunContext(limiter=limiter, token=run_stop, caller_stop=stop)
+    halt = _RunStop(on_stop=run_ctx.stop)
     # asyncio.timeout() enforces the deadline at await points only; this
     # mirror of it lets the synchronous cached-admission loop bind too.
     deadline = (eff_clock.now() + timeout) if timeout is not None else None
@@ -472,23 +500,20 @@ async def _async_collected_map(
     )
 
     # StopToken bridge: stop() may arrive from any thread (a signal
-    # handler, a watchdog) — call_soon_threadsafe wakes the driver's
-    # wait, where the stop task sits beside the workers.
-    stop_task: asyncio.Task[Any] | None = None
-    unregister: Callable[[], None] | None = None
-    if stop is not None:
-        loop = asyncio.get_running_loop()
-        stop_event = asyncio.Event()
+    # handler, a watchdog) or from a task calling current_run().stop() /
+    # stop_on= — call_soon_threadsafe wakes the driver's wait immediately.
+    loop = asyncio.get_running_loop()
+    stop_event = asyncio.Event()
 
-        def _wake_driver() -> None:
-            # Must work from any thread (signal handlers, watchdogs).
-            # The run may have ended between stop()'s callback copy and
-            # this call — a closed loop is a no-op, not an error.
-            with contextlib.suppress(RuntimeError):
-                loop.call_soon_threadsafe(stop_event.set)
+    def _wake_driver() -> None:
+        # Must work from any thread (signal handlers, watchdogs).
+        # The run may have ended between stop()'s callback copy and
+        # this call — a closed loop is a no-op, not an error.
+        with contextlib.suppress(RuntimeError):
+            loop.call_soon_threadsafe(stop_event.set)
 
-        unregister = stop._register(_wake_driver)
-        stop_task = asyncio.create_task(stop_event.wait())
+    unregister: Callable[[], None] | None = run_stop._register(_wake_driver)
+    stop_task: asyncio.Task[Any] | None = asyncio.create_task(stop_event.wait())
 
     async def _run(item: Any, idx: int) -> _Outcome | None:
         """Run one item and enqueue its completion before returning.
@@ -500,8 +525,12 @@ async def _async_collected_map(
         """
         task = asyncio.current_task()
         assert task is not None
+        ctx_token = _CURRENT_RUN.set(run_ctx)
         try:
             async with semaphore:
+                if run_stop.stopped:
+                    completions.put_nowait((task, idx, None, None))
+                    return None
                 virtual_deadline = deadline if eff_clock is not _SYSTEM_CLOCK else None
                 if virtual_deadline is not None and eff_clock.now() >= virtual_deadline:
                     halt.stop(RunStatus.TIMED_OUT)
@@ -515,6 +544,9 @@ async def _async_collected_map(
                             return None
                     else:
                         await limiter.wait_async()
+                if run_stop.stopped:
+                    completions.put_nowait((task, idx, None, None))
+                    return None
                 if drain is not None:
                     started.add(task)
                 try:
@@ -527,6 +559,8 @@ async def _async_collected_map(
                         breaker=breaker,
                         clock=clock,
                         deadline=virtual_deadline,
+                        stop_on=stop_on,
+                        halt=halt,
                     )
                 except _VirtualTimeout:
                     halt.stop(RunStatus.TIMED_OUT)
@@ -535,6 +569,8 @@ async def _async_collected_map(
         except BaseException as exc:
             completions.put_nowait((task, idx, None, exc))
             raise
+        finally:
+            _CURRENT_RUN.reset(ctx_token)
         completions.put_nowait((task, idx, outcome, None))
         return outcome
 
@@ -582,10 +618,20 @@ async def _async_collected_map(
             error = infrastructure_error
             meta[idx] = (1, 0.0)
         elif outcome is None:
-            # Virtual-clock deadline bailout: mark the slot timed out and
-            # release any active half-open breaker probe.
-            assert timeout is not None
-            results[idx] = _timeout_failure(timeout, idx)
+            # Bailout before/during execution (virtual-clock timeout or
+            # run_stop fired while queued): mark uniformly and release probe.
+            if halt.timed_out:
+                assert timeout is not None
+                results[idx] = _timeout_failure(timeout, idx)
+            elif halt.aborted:
+                reason = (
+                    f"aborted by stop_on ({type(halt.error).__name__})"
+                    if halt.error is not None
+                    else f"aborted after {failures} failures (max_errors={max_errors})"
+                )
+                results[idx] = _Failure(Aborted(reason))
+            else:
+                results[idx] = _Failure(Cancelled("cancelled by StopToken"))
             if breaker is not None and idx in breaker_probe:
                 bkey_p, is_p = breaker_probe.pop(idx)
                 if is_p:
@@ -595,18 +641,27 @@ async def _async_collected_map(
             error = outcome.error
             meta[idx] = (outcome.attempts, outcome.duration)
         if error is not None:
-            if breaker is not None and idx in breaker_probe:
-                bkey_p, is_p = breaker_probe.pop(idx)
-                breaker._on_exception(
-                    bkey_p,
-                    error,
-                    is_probe=is_p,
-                    refused=outcome.refused if outcome is not None else False,
-                )
-            results[idx] = _Failure(error)
-            failures += 1
-            if max_errors is not None and failures >= max_errors:
-                halt.stop(RunStatus.ABORTED)
+            if outcome is not None and outcome.fatal:
+                if breaker is not None and idx in breaker_probe:
+                    bkey_p, is_p = breaker_probe.pop(idx)
+                    if is_p:
+                        breaker._on_probe_aborted(bkey_p)
+                results[idx] = _Failure(error)
+                failures += 1
+                halt.stop(RunStatus.ABORTED, error=error)
+            else:
+                if breaker is not None and idx in breaker_probe:
+                    bkey_p, is_p = breaker_probe.pop(idx)
+                    breaker._on_exception(
+                        bkey_p,
+                        error,
+                        is_probe=is_p,
+                        refused=outcome.refused if outcome is not None else False,
+                    )
+                results[idx] = _Failure(error)
+                failures += 1
+                if max_errors is not None and failures >= max_errors:
+                    halt.stop(RunStatus.ABORTED)
         else:
             assert outcome is not None
             if breaker is not None and idx in breaker_probe:
@@ -644,7 +699,7 @@ async def _async_collected_map(
             # asyncio. The cancellation lands in the source and runs its
             # finally — the documented exception to never-touching it.)
             # Stop first: a user's cancel beats the clock.
-            if stop is not None and stop.stopped:
+            if run_stop.stopped:
                 halt.stop(RunStatus.CANCELLED)
                 return False
             if deadline is not None and eff_clock.now() >= deadline:
@@ -695,8 +750,17 @@ async def _async_collected_map(
                 continue  # cached — keep looking for work to admit
             # Key evaluation and checkpoint lookup are admission work. A stop
             # that lands during either must prevent the live task from starting.
-            if stop is not None and stop.stopped:
-                results[idx] = _Failure(Cancelled("cancelled by StopToken"))
+            if run_stop.stopped:
+                abort_reason = (
+                    f"aborted by stop_on ({type(halt.error).__name__})"
+                    if halt.error is not None
+                    else f"aborted after {failures} failures (max_errors={max_errors})"
+                )
+                results[idx] = _Failure(
+                    Aborted(abort_reason)
+                    if halt.aborted
+                    else Cancelled("cancelled by StopToken")
+                )
                 halt.stop(RunStatus.CANCELLED)
                 return False
             if deadline is not None and eff_clock.now() >= deadline:
@@ -784,7 +848,7 @@ async def _async_collected_map(
                 break
 
     try:
-        if stop is not None and stop.stopped:
+        if run_stop.stopped:
             # Stop beats the clock — same ordering as every sync gate.
             halt.stop(RunStatus.CANCELLED)
         elif timeout is not None and timeout <= 0:
@@ -832,7 +896,11 @@ async def _async_collected_map(
                     meta.append((0, 0.0))
                     keys.append(None)
         elif halt.aborted:
-            reason = f"aborted after {failures} failures (max_errors={max_errors})"
+            reason = (
+                f"aborted by stop_on ({type(halt.error).__name__})"
+                if halt.error is not None
+                else f"aborted after {failures} failures (max_errors={max_errors})"
+            )
             for idx in unresolved:
                 if results[idx] is _PENDING:
                     results[idx] = _Failure(Aborted(reason))
@@ -871,7 +939,9 @@ async def _async_collected_map(
         if store is not None:
             store.close()
 
-    return ParallelResult(results, status=halt.status, meta=meta, keys=keys)
+    return ParallelResult(
+        results, status=halt.status, meta=meta, keys=keys, stop_error=halt.error
+    )
 
 
 async def async_parallel_starmap[R](
@@ -887,6 +957,7 @@ async def async_parallel_starmap[R](
     window_size: int | None = None,
     retry: Retry | None = None,
     item_key: Callable[[tuple[Any, ...]], str | int | bytes] | None = None,
+    stop_on: StopOn | None = None,
     drain: float | None = None,
     breaker: KeyedBreaker | None = None,
     clock: Clock | None = None,
@@ -911,6 +982,7 @@ async def async_parallel_starmap[R](
         window_size=window_size,
         retry=retry,
         item_key=item_key,
+        stop_on=stop_on,
         drain=drain,
         breaker=breaker,
         clock=clock,
@@ -930,6 +1002,7 @@ async def async_parallel_iter[T, R](
     ordered: bool = False,
     on_progress: Callable[[int, int], None] | None = None,
     max_errors: int | None = None,
+    stop_on: StopOn | None = None,
     clock: Clock | None = None,
 ) -> AsyncIterator[ItemResult[R]]:
     """Execute async *fn* over *items*, yielding ``ItemResult`` in
@@ -995,24 +1068,34 @@ async def async_parallel_iter[T, R](
         raise ValueError(f"concurrency must be >= 1, got {concurrency}")
     _validate_timeout(task_timeout, "task_timeout")
     _validate_max_errors(max_errors)
+    _validate_stop_on(stop_on)
     _validate_async_clock(clock, retry, rate_limit)
 
     window = window_size if window_size is not None else 2 * concurrency
     semaphore = asyncio.Semaphore(concurrency)
     limiter = _as_limiter(rate_limit, clock=clock)
+    run_stop = StopToken()
+    run_ctx = RunContext(limiter=limiter, token=run_stop)
+    halt = _RunStop(on_stop=run_ctx.stop)
 
     async def _run(item: Any) -> _Outcome:
-        async with semaphore:
-            if limiter:
-                await limiter.wait_async()
-            return await _async_execute_outcome(
-                fn,
-                item,
-                retry,
-                task_timeout=task_timeout,
-                limiter=limiter,
-                clock=clock,
-            )
+        ctx_token = _CURRENT_RUN.set(run_ctx)
+        try:
+            async with semaphore:
+                if limiter:
+                    await limiter.wait_async()
+                return await _async_execute_outcome(
+                    fn,
+                    item,
+                    retry,
+                    task_timeout=task_timeout,
+                    limiter=limiter,
+                    clock=clock,
+                    stop_on=stop_on,
+                    halt=halt,
+                )
+        finally:
+            _CURRENT_RUN.reset(ctx_token)
 
     total = _total_if_known(items)
     source = _aiter_source(items)
@@ -1052,6 +1135,8 @@ async def async_parallel_iter[T, R](
         if (
             pull is None
             and not exhausted
+            and not halt.stopped
+            and not run_stop.stopped
             and (max_errors is None or failures < max_errors)
             and len(in_flight) + len(buffered) < window
         ):
@@ -1066,18 +1151,27 @@ async def async_parallel_iter[T, R](
         if item is _EXHAUSTED:
             exhausted = True
             return
+        if halt.stopped or run_stop.stopped:
+            return
         idx = seen  # admission order is the item's index
         seen += 1
         keys[idx] = _validate_item_key(item_key(item)) if item_key is not None else None
         in_flight[asyncio.create_task(_run(item))] = idx
         _maybe_start_pull()
 
+    fatal_indices: set[int] = set()
+
     def _yield_ends_stream(item_result: ItemResult[R]) -> bool:
         nonlocal yielded_failures
+        if item_result.index in fatal_indices:
+            return True
         if item_result.ok or max_errors is None:
             return False
         yielded_failures += 1
-        return yielded_failures >= max_errors
+        if yielded_failures >= max_errors:
+            run_ctx.stop()
+            return True
+        return False
 
     try:
         _maybe_start_pull()
@@ -1096,7 +1190,11 @@ async def async_parallel_iter[T, R](
                 key = keys.pop(idx)
                 result: ItemResult[R]
                 try:
-                    result = _item_result(idx, task.result(), key=key)
+                    outcome = task.result()
+                    if outcome.fatal and outcome.error is not None:
+                        fatal_indices.add(idx)
+                        halt.stop(RunStatus.ABORTED, error=outcome.error)
+                    result = _item_result(idx, outcome, key=key)
                 except Exception as exc:
                     result = ItemResult(idx, error=exc, key=key)
                 if not result.ok:
@@ -1110,6 +1208,8 @@ async def async_parallel_iter[T, R](
                     yield result
                     if _yield_ends_stream(result):
                         return
+                    if run_stop.stopped and not fatal_indices:
+                        return
             if ordered:
                 while next_yield in buffered:
                     ordered_result = buffered.pop(next_yield)
@@ -1117,6 +1217,8 @@ async def async_parallel_iter[T, R](
                     yield ordered_result
                     if _yield_ends_stream(ordered_result):
                         return
+                if run_stop.stopped and not buffered:
+                    return
             _maybe_start_pull()
     finally:
         # Runs on exhaustion, on caller break (generator close), and when

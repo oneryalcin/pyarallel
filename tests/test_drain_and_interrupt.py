@@ -391,7 +391,7 @@ class TestInterruptStop:
         assert r.ok
         assert signal.getsignal(signal.SIGINT) is before
 
-    def test_ctrl_c_does_not_mutate_caller_stop_token(self, job):
+    def test_ctrl_c_sets_caller_stop_token(self, job):
         user_token = StopToken()
         job.in_background(_ctrl_c, _pause, job.release.set)
 
@@ -405,7 +405,7 @@ class TestInterruptStop:
         )
 
         assert r.status is RunStatus.CANCELLED
-        assert not user_token.stopped
+        assert user_token.stopped
 
     def test_off_main_thread_falls_back_cleanly(self):
         out: list[list[int]] = []
