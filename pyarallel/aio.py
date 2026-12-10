@@ -411,7 +411,8 @@ async def _async_collected_map(
             async with semaphore:
                 if limiter:
                     await limiter.wait_async()
-                started.add(task)
+                if drain is not None:
+                    started.add(task)
                 outcome = await _async_execute_outcome(
                     fn, item, retry, task_timeout=task_timeout, limiter=limiter
                 )
@@ -450,7 +451,11 @@ async def _async_collected_map(
             _report()
             return
 
+        if task not in in_flight:
+            started.discard(task)
+            return
         in_flight.pop(task, None)
+        started.discard(task)
         error: Exception | None
         if infrastructure_error is not None:
             # Mark an infrastructure exception retrieved; task failures from

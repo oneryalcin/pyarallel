@@ -263,7 +263,10 @@ def _interrupt_context(
         nonlocal triggered, restored
         if not triggered:
             triggered = True
-            effective.stop()
+            # Set the Event directly without acquiring _lock: sync runs never
+            # register callbacks on `effective`, and avoiding the lock makes
+            # the handler re-entrancy safe if SIGINT lands mid-callback.
+            effective._event.set()
             return
         if not restored:
             restored = True
@@ -789,6 +792,8 @@ def _collected_map(
             in_flight.pop(submitted, None)
             _absorb_payload(outcome, infrastructure_error, idx)
             return
+        if future.cancelled() or future not in in_flight:
+            return
         future_by_idx.pop(idx, None)
         in_flight.pop(future, None)
         _absorb(future, idx)
@@ -1053,7 +1058,9 @@ def _collected_map(
                 # so their real outcomes land in results and the checkpoint.
                 for future in list(in_flight):
                     if future.cancel():
-                        unstarted_indices.append(in_flight.pop(future))
+                        idx = in_flight.pop(future)
+                        future_by_idx.pop(idx, None)
+                        unstarted_indices.append(idx)
                 drain_deadline = time.monotonic() + drain
                 while in_flight:
                     remaining = drain_deadline - time.monotonic()

@@ -278,6 +278,79 @@ class TestDrain:
         assert r.status is RunStatus.CANCELLED
         assert len(r.failures()) == 4
 
+    async def test_async_drain_cancels_tasks_suspended_on_semaphore(self):
+        """Regression: queued tasks already inside _run() waiting on semaphore
+        must NOT crash async_parallel_map with asyncio.CancelledError."""
+        token = StopToken()
+        first_started = asyncio.Event()
+        release = asyncio.Event()
+        started_ids: list[int] = []
+
+        async def work(i: int) -> int:
+            started_ids.append(i)
+            if i == 0:
+                first_started.set()
+            await release.wait()
+            return i * 10
+
+        async def trigger_stop() -> None:
+            await first_started.wait()
+            # Yield so queued tasks 1..3 enter _run() and suspend on semaphore.
+            await asyncio.sleep(0.02)
+            token.stop()
+            await asyncio.sleep(0.02)
+            release.set()
+
+        stopper = asyncio.create_task(trigger_stop())
+        try:
+            r = await async_parallel_map(
+                work,
+                range(6),
+                concurrency=1,
+                window_size=4,
+                stop=token,
+                drain=2.0,
+            )
+        finally:
+            await stopper
+
+        assert r.status is RunStatus.CANCELLED
+        assert _succeeded(r) == {0}
+        assert started_ids == [0]
+        assert all(isinstance(e, Cancelled) for _, e in r.failures())
+
+    def test_process_executor_drain_cancels_queued_cleanly(self):
+        """Regression: cancelled queued process futures must report
+        pyarallel.Cancelled (not concurrent.futures.CancelledError) and must
+        not fire on_result for unrun items."""
+        token = StopToken()
+        seen_results: list[int] = []
+        threading.Timer(0.15, token.stop).start()
+
+        r = parallel_map(
+            _slow_double,
+            range(6),
+            workers=1,
+            executor="process",
+            window_size=4,
+            stop=token,
+            drain=2.0,
+            on_result=lambda item: seen_results.append(item.index),
+        )
+
+        assert r.status is RunStatus.CANCELLED
+        assert all(isinstance(e, Cancelled) for _, e in r.failures())
+        assert set(seen_results) == _succeeded(r)
+
+    def test_drain_zero_behaves_bounded(self, job):
+        token = StopToken()
+        job.in_background(token.stop)
+
+        t0 = time.monotonic()
+        r = parallel_map(_run, range(TOTAL), workers=RUNNING, stop=token, drain=0.0)
+        assert time.monotonic() - t0 < 2.0
+        assert r.status is RunStatus.CANCELLED
+
 
 def _ctrl_c() -> None:
     os.kill(os.getpid(), signal.SIGINT)
@@ -390,4 +463,9 @@ class TestValidationAndDecorators:
 
 
 def _double(x: int) -> int:
+    return x * 2
+
+
+def _slow_double(x: int) -> int:
+    time.sleep(0.35)
     return x * 2

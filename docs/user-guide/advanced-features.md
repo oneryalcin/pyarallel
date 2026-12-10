@@ -341,13 +341,16 @@ if result.status is RunStatus.CANCELLED:
   to finish so their real outcomes land in the result and checkpoint. Anything
   still running when `drain` expires is marked `Cancelled` / `Aborted` /
   `TimeoutError` (and on sync runs may still finish in the background). Inside
-  multi-step tasks (e.g., paginated loops), check `token.stopped` before each
-  request if you want zero further outbound calls after a stop.
+  multi-step tasks (e.g., paginated loops), check your `token.stopped` before
+  each request when stopping via `StopToken` if you want zero further outbound
+  calls after a stop.
 - **`interrupt="stop"`** (sync collected maps, main thread only): the first
-  Ctrl-C stops the run cooperatively and returns a `RunStatus.CANCELLED`
-  result (honoring `drain=` if set); a second Ctrl-C raises
-  `KeyboardInterrupt` immediately. The previous `SIGINT` handler is always
-  restored on return.
+  Ctrl-C stops the run via an internal token (leaving any caller-passed `stop=`
+  token unmutated) and returns a `RunStatus.CANCELLED` result (honoring
+  `drain=` if set); a second Ctrl-C raises `KeyboardInterrupt` immediately.
+  The previous `SIGINT` handler is always restored on return. Note: with
+  `executor="process"`, a terminal Ctrl-C sends `SIGINT` to the whole process
+  group, interrupting worker processes directly.
 
 A token is a latch, not a pulse — once stopped, every run given it cancels
 immediately; use a fresh token per campaign.
