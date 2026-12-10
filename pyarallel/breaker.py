@@ -20,6 +20,19 @@ from typing import Any
 KeyType = str | int | bytes
 
 
+def _validate_breaker_key(value: object) -> KeyType:
+    if not isinstance(value, bool) and isinstance(value, (str, int, bytes)):
+        return value
+    raise TypeError(
+        f"KeyedBreaker key must return str, int, or bytes, got {type(value).__name__}"
+    )
+
+
+def _format_breaker_reason(k: KeyType) -> str:
+    label = k.decode("utf-8", errors="replace") if isinstance(k, bytes) else str(k)
+    return f"breaker:{label}"
+
+
 class _KeyState:
     __slots__ = ("refusals", "open_until", "probing")
 
@@ -79,24 +92,42 @@ class KeyedBreaker:
         cooldown: float | None = 3600.0,
         max_keys: int = 10_000,
     ) -> None:
-        if threshold < 1:
-            raise ValueError(f"KeyedBreaker threshold must be >= 1, got {threshold}")
-        if not math.isfinite(within) or within <= 0:
+        if (
+            isinstance(threshold, bool)
+            or not isinstance(threshold, int)
+            or threshold < 1
+        ):
             raise ValueError(
-                f"KeyedBreaker within must be > 0 and finite, got {within}"
+                f"KeyedBreaker threshold must be an int >= 1, got {threshold!r}"
             )
-        if cooldown is not None and (not math.isfinite(cooldown) or cooldown < 0):
+        if (
+            isinstance(within, bool)
+            or not isinstance(within, (int, float))
+            or not math.isfinite(within)
+            or within <= 0
+        ):
             raise ValueError(
-                f"KeyedBreaker cooldown must be >= 0 and finite (or None), "
-                f"got {cooldown}"
+                f"KeyedBreaker within must be > 0 and finite, got {within!r}"
             )
-        if max_keys < 1:
-            raise ValueError(f"KeyedBreaker max_keys must be >= 1, got {max_keys}")
+        if cooldown is not None and (
+            isinstance(cooldown, bool)
+            or not isinstance(cooldown, (int, float))
+            or not math.isfinite(cooldown)
+            or cooldown <= 0
+        ):
+            raise ValueError(
+                f"KeyedBreaker cooldown must be > 0 and finite (or None), "
+                f"got {cooldown!r}"
+            )
+        if isinstance(max_keys, bool) or not isinstance(max_keys, int) or max_keys < 1:
+            raise ValueError(
+                f"KeyedBreaker max_keys must be an int >= 1, got {max_keys!r}"
+            )
         self._key_fn = key
         self._trip_on = trip_on
         self._threshold = threshold
-        self._within = within
-        self._cooldown = cooldown
+        self._within = float(within)
+        self._cooldown = float(cooldown) if cooldown is not None else None
         self._max_keys = max_keys
         self._clock: Callable[[], float] = time.monotonic
         self._lock = threading.Lock()
@@ -126,19 +157,34 @@ class KeyedBreaker:
         inst._clock = clock
         return inst
 
-    def _get_or_create_locked(self, k: KeyType) -> _KeyState:
+    def _evict_if_full_locked(self, now: float) -> None:
+        """Evict oldest closed/expired keys first so active open circuits survive."""
+        while len(self._states) > self._max_keys:
+            victim: KeyType | None = None
+            for candidate, st in self._states.items():
+                is_active_open = st.probing or (
+                    st.open_until is not None and now < st.open_until
+                )
+                if not is_active_open:
+                    victim = candidate
+                    break
+            if victim is not None:
+                del self._states[victim]
+            else:
+                self._states.popitem(last=False)
+
+    def _get_or_create_locked(self, k: KeyType, now: float) -> _KeyState:
         state = self._states.get(k)
         if state is not None:
             self._states.move_to_end(k)
             return state
         state = _KeyState()
         self._states[k] = state
-        while len(self._states) > self._max_keys:
-            self._states.popitem(last=False)
+        self._evict_if_full_locked(now)
         return state
 
     def _extract_key(self, item: Any) -> KeyType:
-        return self._key_fn(item)
+        return _validate_breaker_key(self._key_fn(item))
 
     def _matches_refusal(self, exc: Exception) -> bool:
         return bool(self._trip_on(exc))
@@ -174,13 +220,25 @@ class KeyedBreaker:
                 state.probing = False
                 state.refusals.clear()
 
-    def _on_exception(self, k: KeyType, exc: Exception, *, is_probe: bool) -> bool:
+    def _on_exception(
+        self,
+        k: KeyType,
+        exc: Exception,
+        *,
+        is_probe: bool,
+        refused: bool | None = None,
+    ) -> bool:
         """Record *exc* for key *k*. Returns True if *trip_on* matched."""
-        refused = self._matches_refusal(exc)
+        try:
+            is_refused = self._matches_refusal(exc) if refused is None else refused
+        except BaseException:
+            if is_probe:
+                self._on_probe_aborted(k)
+            raise
         with self._lock:
             now = self._clock()
-            if refused:
-                state = self._get_or_create_locked(k)
+            if is_refused:
+                state = self._get_or_create_locked(k, now)
                 if is_probe:
                     state.probing = False
                     state.open_until = (

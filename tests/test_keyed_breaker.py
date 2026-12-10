@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections import Counter
 
 import pytest
@@ -13,8 +14,10 @@ from pyarallel import (
     Skipped,
     async_parallel,
     async_parallel_map,
+    async_parallel_starmap,
     parallel,
     parallel_map,
+    parallel_starmap,
 )
 
 
@@ -269,3 +272,119 @@ class TestKeyedBreaker:
 
         assert (await async_fn.map(["x"])).values() == ["x"]
         assert [r.value async for r in async_fn.stream(["x"])] == ["x"]
+
+    async def test_external_async_cancel_releases_half_open_probe_slot(self) -> None:
+        """Regression: cancelling async_parallel_map mid-probe must not wedge key."""
+        clock = _FakeClock(start=100.0)
+        breaker = KeyedBreaker._with_clock(
+            key=str,
+            trip_on=lambda exc: isinstance(exc, _RefusedError),
+            clock=clock,
+            threshold=1,
+            cooldown=10.0,
+        )
+        breaker._on_exception("h", _RefusedError(), is_probe=False)
+        clock.advance(15.0)  # ready for half-open probe
+
+        entered = asyncio.Event()
+        never = asyncio.Event()
+
+        async def slow_probe(host: str) -> str:
+            entered.set()
+            await never.wait()
+            return host
+
+        runner = asyncio.create_task(
+            async_parallel_map(slow_probe, ["h"], concurrency=1, breaker=breaker)
+        )
+        await entered.wait()
+        runner.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await runner
+
+        # Probe slot was released in finally:, so a new probe is admitted cleanly.
+        assert breaker._admit("h") == (True, True)
+
+    def test_trip_on_called_once_per_failure_and_bytes_key_reason(self) -> None:
+        """Regression: trip_on runs once per failure; bytes key formats cleanly."""
+        trip_calls = 0
+
+        def trip(exc: Exception) -> bool:
+            nonlocal trip_calls
+            trip_calls += 1
+            return isinstance(exc, _RefusedError)
+
+        def fail(_x: bytes) -> bytes:
+            raise _RefusedError("403")
+
+        breaker = KeyedBreaker(key=lambda b: b, trip_on=trip, threshold=1)
+        res = parallel_map(fail, [b"foo", b"foo"], sequential=True, breaker=breaker)
+        assert trip_calls == 1
+        err = res.item_results()[1].error
+        assert isinstance(err, Skipped)
+        assert err.reason == "breaker:foo"
+        assert err.key == b"foo"
+
+    def test_invalid_keys_and_bool_or_zero_cooldown_rejected(self) -> None:
+        for bad in (True, False, 1.5, 0):
+            with pytest.raises(ValueError, match="threshold"):
+                KeyedBreaker(key=str, trip_on=lambda _: True, threshold=bad)  # type: ignore[arg-type]
+        for bad_cd in (0, -1.0, True, float("nan")):
+            with pytest.raises(ValueError, match="cooldown"):
+                KeyedBreaker(key=str, trip_on=lambda _: True, cooldown=bad_cd)  # type: ignore[arg-type]
+
+        breaker_none = KeyedBreaker(key=lambda _: None, trip_on=lambda _: True)  # type: ignore[arg-type, return-value]
+        with pytest.raises(TypeError, match="str, int, or bytes"):
+            parallel_map(lambda x: x, [1], sequential=True, breaker=breaker_none)
+
+    def test_lru_evicts_closed_keys_before_open_circuits(self) -> None:
+        clock = _FakeClock(start=100.0)
+        breaker = KeyedBreaker._with_clock(
+            key=str,
+            trip_on=lambda exc: isinstance(exc, _RefusedError),
+            clock=clock,
+            threshold=2,
+            cooldown=None,
+            max_keys=2,
+        )
+        # Trip "bad" (2 refusals), then add 1 refusal each on "n1" and "n2".
+        breaker._on_exception("bad", _RefusedError(), is_probe=False)
+        breaker._on_exception("bad", _RefusedError(), is_probe=False)
+        assert breaker.is_open("bad")
+        breaker._on_exception("n1", _RefusedError(), is_probe=False)
+        breaker._on_exception("n2", _RefusedError(), is_probe=False)
+        assert breaker.is_open("bad")  # open circuit survived closed-key noise
+
+    async def test_starmap_sync_and_async_with_breaker(self) -> None:
+        breaker = KeyedBreaker(
+            key=lambda pair: pair[0],
+            trip_on=lambda exc: isinstance(exc, _RefusedError),
+            threshold=1,
+        )
+
+        def sync_work(host: str, idx: int) -> str:
+            if host == "b":
+                raise _RefusedError("403")
+            return f"{host}:{idx}"
+
+        async def async_work(host: str, idx: int) -> str:
+            if host == "b":
+                raise _RefusedError("403")
+            return f"{host}:{idx}"
+
+        r_sync = parallel_starmap(
+            sync_work, [("b", 0), ("b", 1), ("a", 0)], sequential=True, breaker=breaker
+        )
+        assert r_sync.ok_values() == ["a:0"]
+        assert isinstance(r_sync.item_results()[1].error, Skipped)
+
+        breaker.reset()
+        r_async = await async_parallel_starmap(
+            async_work,
+            [("b", 0), ("b", 1), ("a", 0)],
+            concurrency=1,
+            window_size=1,
+            breaker=breaker,
+        )
+        assert r_async.ok_values() == ["a:0"]
+        assert isinstance(r_async.item_results()[1].error, Skipped)

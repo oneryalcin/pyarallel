@@ -34,7 +34,7 @@ from ._run import (
     _validate_max_errors,
     _validate_timeout,
 )
-from .breaker import KeyedBreaker
+from .breaker import KeyedBreaker, _format_breaker_reason
 from .checkpoint import _open_checkpoint
 from .limiter import Limiter, _as_limiter
 from .policies import RateLimit, Retry
@@ -174,6 +174,7 @@ async def _async_execute_outcome(
     start = time.perf_counter()
     attempts = retry.attempts if retry is not None else 1
     last_exc: Exception | None = None
+    last_refused = False
     made = 0
     for attempt in range(attempts):
         made = attempt + 1
@@ -190,6 +191,7 @@ async def _async_execute_outcome(
         except Exception as exc:
             last_exc = exc
             if breaker is not None and breaker._matches_refusal(exc):
+                last_refused = True
                 break
             if retry is None or not retry._should_retry(exc):
                 if (
@@ -217,7 +219,9 @@ async def _async_execute_outcome(
             if limiter is not None:
                 limiter._on_success()
             return _Outcome(value, None, made, time.perf_counter() - start)
-    return _Outcome(None, last_exc, made, time.perf_counter() - start)
+    return _Outcome(
+        None, last_exc, made, time.perf_counter() - start, refused=last_refused
+    )
 
 
 async def async_parallel_map[T, R](
@@ -504,7 +508,12 @@ async def _async_collected_map(
         if error is not None:
             if breaker is not None and idx in breaker_probe:
                 bkey_p, is_p = breaker_probe.pop(idx)
-                breaker._on_exception(bkey_p, error, is_probe=is_p)
+                breaker._on_exception(
+                    bkey_p,
+                    error,
+                    is_probe=is_p,
+                    refused=outcome.refused if outcome is not None else False,
+                )
             results[idx] = _Failure(error)
             failures += 1
             if max_errors is not None and failures >= max_errors:
@@ -606,7 +615,9 @@ async def _async_collected_map(
                 bkey = breaker._extract_key(item)
                 allowed, is_probe = breaker._admit(bkey)
                 if not allowed:
-                    results[idx] = _Failure(Skipped(f"breaker:{bkey!s}", key=bkey))
+                    results[idx] = _Failure(
+                        Skipped(_format_breaker_reason(bkey), key=bkey)
+                    )
                     completions.put_nowait((None, idx, None, None))
                     _drain_completions()
                     if halt.stopped:
@@ -706,12 +717,6 @@ async def _async_collected_map(
                 _drain_completions()
 
         unresolved = list(in_flight.values()) + unstarted_indices
-        if breaker is not None:
-            for idx in unresolved:
-                if idx in breaker_probe:
-                    bkey_p, is_p = breaker_probe.pop(idx)
-                    if is_p:
-                        breaker._on_probe_aborted(bkey_p)
         if halt.timed_out:
             assert timeout is not None
             _mark_timeout_indices(results, unresolved, timeout)
@@ -741,6 +746,11 @@ async def _async_collected_map(
                 meta.extend((0, 0.0) for _ in range(pad))
                 keys.extend(None for _ in range(pad))
     finally:
+        if breaker is not None and breaker_probe:
+            for bkey_p, is_p in list(breaker_probe.values()):
+                if is_p:
+                    breaker._on_probe_aborted(bkey_p)
+            breaker_probe.clear()
         if unregister is not None:
             unregister()
         if stop_task is not None:

@@ -51,7 +51,7 @@ from ._run import (
     _validate_max_errors,
     _validate_timeout,
 )
-from .breaker import KeyedBreaker
+from .breaker import KeyedBreaker, _format_breaker_reason
 from .checkpoint import _open_checkpoint
 from .limiter import Limiter, _as_limiter
 from .policies import RateLimit, Retry
@@ -168,6 +168,7 @@ def _execute_outcome(
     start = time.perf_counter()
     attempts = retry.attempts if retry is not None else 1
     last_exc: Exception | None = None
+    last_refused = False
     made = 0
     stop_wait = stop._wait if stop is not None else None
     if stop is not None and stop.stopped:
@@ -199,6 +200,7 @@ def _execute_outcome(
             if breaker is not None and breaker._matches_refusal(exc):
                 # Breaker refusal classification always wins over Retry:
                 # never keep knocking on a refusing target.
+                last_refused = True
                 break
             if retry is None or not retry._should_retry(exc):
                 if (
@@ -235,7 +237,9 @@ def _execute_outcome(
             if limiter is not None:
                 limiter._on_success()
             return _Outcome(value, None, made, time.perf_counter() - start)
-    return _Outcome(None, last_exc, made, time.perf_counter() - start)
+    return _Outcome(
+        None, last_exc, made, time.perf_counter() - start, refused=last_refused
+    )
 
 
 def _validate_common(
@@ -906,7 +910,9 @@ def _collected_map(
                 bkey = breaker._extract_key(item)
                 allowed, is_probe = breaker._admit(bkey)
                 if not allowed:
-                    results[idx] = _Failure(Skipped(f"breaker:{bkey!s}", key=bkey))
+                    results[idx] = _Failure(
+                        Skipped(_format_breaker_reason(bkey), key=bkey)
+                    )
                     completions.put((None, idx, None, None))
                     _drain_completions()
                     if halt.stopped:
@@ -991,7 +997,12 @@ def _collected_map(
                 return
             if breaker is not None and idx in breaker_probe:
                 bkey_p, is_p = breaker_probe.pop(idx)
-                breaker._on_exception(bkey_p, error, is_probe=is_p)
+                breaker._on_exception(
+                    bkey_p,
+                    error,
+                    is_probe=is_p,
+                    refused=outcome.refused if outcome is not None else False,
+                )
             results[idx] = _Failure(error)
             failures += 1
             if max_errors is not None and failures >= max_errors:
@@ -1137,12 +1148,6 @@ def _collected_map(
                     future.cancel()
 
         unresolved = list(in_flight.values()) + unstarted_indices
-        if breaker is not None:
-            for idx in unresolved:
-                if idx in breaker_probe:
-                    bkey_p, is_p = breaker_probe.pop(idx)
-                    if is_p:
-                        breaker._on_probe_aborted(bkey_p)
         if halt.timed_out:
             assert timeout is not None
             _mark_timeout_indices(results, unresolved, timeout)
@@ -1172,6 +1177,12 @@ def _collected_map(
                 meta.extend((0, 0.0) for _ in range(pad))
                 keys.extend(None for _ in range(pad))
     finally:
+        # Release any in-flight half-open breaker probes even on escaping errors.
+        if breaker is not None and breaker_probe:
+            for bkey_p, is_p in list(breaker_probe.values()):
+                if is_p:
+                    breaker._on_probe_aborted(bkey_p)
+            breaker_probe.clear()
         # Every stop — timeout, abort, or an escaping driver error — cancels
         # queued work. Without drain= (or if tasks hung past drain=, or an
         # exception is escaping), return promptly without waiting on workers.
@@ -1279,7 +1290,7 @@ def _sequential_collected_map(
                 allowed, seq_is_probe = breaker._admit(seq_bkey)
                 if not allowed:
                     results[idx] = _Failure(
-                        Skipped(f"breaker:{seq_bkey!s}", key=seq_bkey)
+                        Skipped(_format_breaker_reason(seq_bkey), key=seq_bkey)
                     )
                     completed += 1
                     if on_result:
@@ -1291,59 +1302,67 @@ def _sequential_collected_map(
                     if on_progress:
                         on_progress(completed, _progress_total(total, results))
                     continue
-            if bucket is not None:
-                budget = (
-                    max(0.0, deadline - time.monotonic())
-                    if deadline is not None
-                    else None
-                )
-                stop_wait = stop._wait if stop is not None else None
-                if not bucket._wait_interruptible(timeout=budget, stop_wait=stop_wait):
-                    if breaker is not None and seq_is_probe and seq_bkey is not None:
-                        breaker._on_probe_aborted(seq_bkey)
-                    if stop is not None and stop.stopped:
-                        results[idx] = _Failure(
-                            Cancelled("cancelled while waiting for a rate-limit slot")
-                        )
-                        halt.stop(RunStatus.CANCELLED)
-                    else:
-                        assert timeout is not None
-                        results[idx] = _timeout_failure(timeout, idx)
-                        halt.stop(RunStatus.TIMED_OUT)
-                    break
-            if stop is not None and stop.stopped:
-                if breaker is not None and seq_is_probe and seq_bkey is not None:
-                    breaker._on_probe_aborted(seq_bkey)
-                # The token flipped while this item paced or queued —
-                # running it now would be post-cancel work.
-                results[idx] = _Failure(Cancelled("cancelled by StopToken"))
-                halt.stop(RunStatus.CANCELLED)
-                break
-            outcome = task_fn(item)
-            meta[idx] = (outcome.attempts, outcome.duration)
-            if (
-                stop is not None
-                and stop.stopped
-                and isinstance(outcome.error, Cancelled)
-            ):
-                if breaker is not None and seq_is_probe and seq_bkey is not None:
-                    breaker._on_probe_aborted(seq_bkey)
-                results[idx] = _Failure(outcome.error)
-                halt.stop(RunStatus.CANCELLED)
-                break
-            if outcome.error is not None:
-                if breaker is not None and seq_bkey is not None:
-                    breaker._on_exception(
-                        seq_bkey, outcome.error, is_probe=seq_is_probe
+            probe_active = breaker is not None and seq_is_probe
+            try:
+                if bucket is not None:
+                    budget = (
+                        max(0.0, deadline - time.monotonic())
+                        if deadline is not None
+                        else None
                     )
-                results[idx] = _Failure(outcome.error)
-                failures += 1
-            else:
-                if breaker is not None and seq_bkey is not None:
-                    breaker._on_success(seq_bkey, is_probe=seq_is_probe)
-                results[idx] = outcome.value
-                if store is not None:
-                    store.put(idx, results[idx])
+                    stop_wait = stop._wait if stop is not None else None
+                    if not bucket._wait_interruptible(
+                        timeout=budget, stop_wait=stop_wait
+                    ):
+                        if stop is not None and stop.stopped:
+                            results[idx] = _Failure(
+                                Cancelled(
+                                    "cancelled while waiting for a rate-limit slot"
+                                )
+                            )
+                            halt.stop(RunStatus.CANCELLED)
+                        else:
+                            assert timeout is not None
+                            results[idx] = _timeout_failure(timeout, idx)
+                            halt.stop(RunStatus.TIMED_OUT)
+                        break
+                if stop is not None and stop.stopped:
+                    # The token flipped while this item paced or queued —
+                    # running it now would be post-cancel work.
+                    results[idx] = _Failure(Cancelled("cancelled by StopToken"))
+                    halt.stop(RunStatus.CANCELLED)
+                    break
+                outcome = task_fn(item)
+                meta[idx] = (outcome.attempts, outcome.duration)
+                if (
+                    stop is not None
+                    and stop.stopped
+                    and isinstance(outcome.error, Cancelled)
+                ):
+                    results[idx] = _Failure(outcome.error)
+                    halt.stop(RunStatus.CANCELLED)
+                    break
+                if outcome.error is not None:
+                    if breaker is not None and seq_bkey is not None:
+                        breaker._on_exception(
+                            seq_bkey,
+                            outcome.error,
+                            is_probe=seq_is_probe,
+                            refused=outcome.refused,
+                        )
+                        probe_active = False
+                    results[idx] = _Failure(outcome.error)
+                    failures += 1
+                else:
+                    if breaker is not None and seq_bkey is not None:
+                        breaker._on_success(seq_bkey, is_probe=seq_is_probe)
+                        probe_active = False
+                    results[idx] = outcome.value
+                    if store is not None:
+                        store.put(idx, results[idx])
+            finally:
+                if probe_active and breaker is not None and seq_bkey is not None:
+                    breaker._on_probe_aborted(seq_bkey)
             completed += 1
             if on_result:
                 on_result(

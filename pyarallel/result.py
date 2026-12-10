@@ -112,6 +112,7 @@ class _Outcome:
     error: Exception | None
     attempts: int
     duration: float
+    refused: bool = False
 
 
 def _item_result(
