@@ -13,6 +13,10 @@
   the first Ctrl-C stops the run cooperatively (returning `RunStatus.CANCELLED`
   and honoring `drain=`), while a second Ctrl-C raises `KeyboardInterrupt`
   immediately.
+- New: opt-in adaptive (AIMD) rate limiting on `Limiter(..., adaptive=True)`
+  with `Limiter.rate` and `Retry(throttle_if=...)` (prewired on
+  `Retry.for_http()` for 429/503 without cutting on connection errors or
+  500/502 retries) (#53).
 
 ## 0.11.0 — 2026-07-14 — observable, resumable production jobs
 

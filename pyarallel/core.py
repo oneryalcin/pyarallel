@@ -186,15 +186,27 @@ def _execute_outcome(
                     time.perf_counter() - start,
                 )
         made = attempt + 1
+        sent_at = limiter._clock() if limiter is not None else None
         try:
             value = fn(item)
         except Exception as exc:
             last_exc = exc
             if retry is None or not retry._should_retry(exc):
+                if (
+                    limiter is not None
+                    and retry is not None
+                    and retry._is_throttle(exc)
+                ):
+                    limiter._on_throttle(sent_at)
                 break
             server_wait = retry._server_wait(exc)
-            if server_wait is not None and limiter is not None:
-                limiter.pause(server_wait)
+            if limiter is not None:
+                if (server_wait is not None and server_wait > 0) or retry._is_throttle(
+                    exc
+                ):
+                    limiter._on_throttle(sent_at)
+                if server_wait is not None:
+                    limiter.pause(server_wait)
             if attempt < attempts - 1:
                 delay = (
                     server_wait if server_wait is not None else retry._delay(attempt)
@@ -211,6 +223,8 @@ def _execute_outcome(
                     else:
                         time.sleep(delay)
         else:
+            if limiter is not None:
+                limiter._on_success()
             return _Outcome(value, None, made, time.perf_counter() - start)
     return _Outcome(None, last_exc, made, time.perf_counter() - start)
 

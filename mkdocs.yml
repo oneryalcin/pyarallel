@@ -35,6 +35,7 @@ nav:
     - Bulk GitHub Repo Changes: cookbook/github-bulk-repo-changes.md
     - Docker Registry Cleanup: cookbook/docker-registry-cleanup.md
     - Secrets Rotation: cookbook/secrets-rotation.md
+    - Keep Logs from Parallel Tasks Readable: cookbook/readable-parallel-logs.md
     - Streaming ETL: cookbook/streaming-etl.md
     - NCBI / Entrez Batch: cookbook/ncbi-entrez-batch.md
     - CPU-Bound Fan-Out: cookbook/cpu-fanout.md

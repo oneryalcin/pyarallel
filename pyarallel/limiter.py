@@ -10,6 +10,7 @@ an API key rather than to a single operation.
 from __future__ import annotations
 
 import asyncio
+import math
 import threading
 import time
 from collections.abc import Callable
@@ -22,6 +23,14 @@ _GRANT_EPSILON = 1e-9
 # Never tell a caller to sleep less than this; guarantees the clock advances
 # between acquire attempts.
 _MIN_WAIT = 1e-6
+# AIMD defaults (validated in #53/#54): halve on throttle, floor at 2% of
+# ceiling, and recover from 50% -> 100% of ceiling in ~30s of successes.
+_AIMD_DECREASE = 0.5
+_AIMD_FLOOR_FRAC = 0.02
+_AIMD_RECOVER_SECONDS = 30.0
+# Cap single-success jump at 5% of ceiling so low-rate / floored limiters
+# ramp smoothly instead of jumping straight back to ceiling in one call.
+_AIMD_MAX_STEP_FRAC = 0.05
 
 
 class Limiter:
@@ -54,6 +63,11 @@ class Limiter:
 
     __slots__ = (
         "_rate",
+        "_ceiling",
+        "_floor",
+        "_adaptive",
+        "_ai_per_s",
+        "_last_cut",
         "_capacity",
         "_tokens",
         "_updated",
@@ -62,14 +76,61 @@ class Limiter:
         "_clock",
     )
 
-    def __init__(self, rate_limit: RateLimit) -> None:
+    def __init__(self, rate_limit: RateLimit, *, adaptive: bool = False) -> None:
         self._rate = rate_limit.per_second
+        self._ceiling = self._rate
+        self._floor = max(self._ceiling * _AIMD_FLOOR_FRAC, 1e-12)
+        self._adaptive = adaptive
+        self._ai_per_s = self._ceiling * (1.0 - _AIMD_DECREASE) / _AIMD_RECOVER_SECONDS
+        self._last_cut = -math.inf
         self._capacity = float(rate_limit.burst)
         self._tokens = self._capacity
         self._lock = threading.Lock()
         self._clock: Callable[[], float] = time.monotonic
         self._updated = self._clock()
         self._not_before = 0.0
+
+    @property
+    def rate(self) -> float:
+        """Current effective ops/second (fixed unless ``adaptive=True``)."""
+        with self._lock:
+            return self._rate
+
+    def _set_rate_locked(self, new_rate: float, now: float) -> None:
+        elapsed = max(0.0, now - self._updated)
+        self._tokens = min(self._capacity, self._tokens + elapsed * self._rate)
+        self._updated = max(self._updated, now)
+        self._rate = min(self._ceiling, max(self._floor, new_rate))
+
+    def _on_throttle(self, sent_at: float | None = None) -> None:
+        """Record an upstream throttle signal (multiplicative decrease when adaptive).
+
+        When *sent_at* (from ``self._clock()``) is at or before the last rate
+        cut, the signal is ignored so concurrent in-flight 429s from one
+        overload event produce at most one halving. No-op when ``adaptive=False``.
+        """
+        if not self._adaptive:
+            return
+        with self._lock:
+            now = self._clock()
+            if sent_at is not None and sent_at <= self._last_cut:
+                return
+            self._last_cut = now
+            self._set_rate_locked(self._rate * _AIMD_DECREASE, now)
+
+    def _on_success(self) -> None:
+        """Record a successful call (additive increase toward ceiling when adaptive).
+
+        No-op when ``adaptive=False``.
+        """
+        if not self._adaptive:
+            return
+        with self._lock:
+            if self._rate >= self._ceiling:
+                return
+            now = self._clock()
+            step = min(self._ai_per_s / self._rate, self._ceiling * _AIMD_MAX_STEP_FRAC)
+            self._set_rate_locked(self._rate + step, now)
 
     def _try_acquire(self) -> float:
         """Take one token if available now.
@@ -91,9 +152,15 @@ class Limiter:
             return max((1.0 - self._tokens) / self._rate, _MIN_WAIT)
 
     @classmethod
-    def _with_clock(cls, rate_limit: RateLimit, clock: Callable[[], float]) -> Limiter:
+    def _with_clock(
+        cls,
+        rate_limit: RateLimit,
+        clock: Callable[[], float],
+        *,
+        adaptive: bool = False,
+    ) -> Limiter:
         """Construct a ``Limiter`` bound to a custom monotonic clock (test seam)."""
-        inst = cls(rate_limit)
+        inst = cls(rate_limit, adaptive=adaptive)
         inst._clock = clock
         inst._updated = clock()
         return inst
