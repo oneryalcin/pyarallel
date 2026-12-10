@@ -246,10 +246,9 @@ def _execute_outcome(
                 return _Outcome(None, pred_exc, made, now_fn() - start)
             if is_fatal:
                 # Fatal stop_on error wins over both Retry and KeyedBreaker:
-                # never retry, and trip the unified stop state immediately.
+                # never retry. Caller records halt after enqueueing completion
+                # so the fatal item is always visible before halt.stopped flips.
                 last_fatal = True
-                if halt is not None:
-                    halt.stop(RunStatus.ABORTED, error=exc)
                 break
             if breaker is not None and breaker._matches_refusal(exc):
                 # Breaker refusal classification always wins over Retry:
@@ -1098,6 +1097,8 @@ def _collected_map(
                         completions.put((None, item_idx, None, exc))
                         raise
                     completions.put((None, item_idx, outcome, None))
+                    if outcome.fatal and outcome.error is not None:
+                        halt.stop(RunStatus.ABORTED, error=outcome.error)
                     return outcome
 
                 ctx_token = _CURRENT_RUN.set(run_ctx)

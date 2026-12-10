@@ -79,8 +79,12 @@ class TestCurrentRunAndPerRequestLimiter:
 
         assert result.ok
         assert len(request_times) == 90
-        # 90 requests at 1 req/s with burst=1 spans 89.0 seconds of virtual time.
-        assert clock.now() == pytest.approx(89.0, abs=1e-6)
+        # 90 requests at 1 req/s with burst=1 spans >= 89.0s of virtual time
+        # (exact when sequential; FakeClock sleeps are additive under concurrency).
+        if sequential:
+            assert clock.now() == pytest.approx(89.0, abs=1e-6)
+        else:
+            assert clock.now() >= 89.0 - 1e-6
         assert wall_elapsed < 0.5
         assert current_run() is None
 

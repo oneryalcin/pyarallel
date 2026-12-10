@@ -320,8 +320,6 @@ async def _async_execute_outcome(
                 return _Outcome(None, pred_exc, made, now_fn() - start)
             if is_fatal:
                 last_fatal = True
-                if halt is not None:
-                    halt.stop(RunStatus.ABORTED, error=exc)
                 break
             if breaker is not None and breaker._matches_refusal(exc):
                 last_refused = True
@@ -675,6 +673,8 @@ async def _async_collected_map(
         finally:
             _CURRENT_RUN.reset(ctx_token)
         completions.put_nowait((task, idx, outcome, None))
+        if outcome.fatal and outcome.error is not None:
+            halt.stop(RunStatus.ABORTED, error=outcome.error)
         return outcome
 
     def _report() -> None:
