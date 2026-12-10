@@ -114,6 +114,7 @@ class AsyncMapOptions(TypedDict, total=False):
     checkpoint_version: str | int | bytes | tuple[str | int | bytes, ...] | None
     max_errors: int | None
     stop: StopToken | None
+    drain: float | None
 
 
 class AsyncStarmapOptions(TypedDict, total=False):
@@ -128,6 +129,7 @@ class AsyncStarmapOptions(TypedDict, total=False):
     window_size: int | None
     retry: Retry | None
     item_key: Callable[[tuple[Any, ...]], str | int | bytes] | None
+    drain: float | None
 
 
 class AsyncStreamOptions(TypedDict, total=False):
@@ -213,6 +215,7 @@ async def async_parallel_map[T, R](
     checkpoint_version: str | int | bytes | tuple[str | int | bytes, ...] | None = None,
     max_errors: int | None = None,
     stop: StopToken | None = None,
+    drain: float | None = None,
 ) -> ParallelResult[R]:
     """Execute an async *fn* over *items* concurrently.
 
@@ -290,6 +293,7 @@ async def async_parallel_map[T, R](
         raise ValueError(f"concurrency must be >= 1, got {concurrency}")
     _validate_timeout(timeout, "timeout")
     _validate_timeout(task_timeout, "task_timeout")
+    _validate_timeout(drain, "drain")
     _validate_max_errors(max_errors)
     if checkpoint_version is not None and checkpoint is None:
         raise ValueError("checkpoint_version requires checkpoint=")
@@ -313,6 +317,7 @@ async def async_parallel_map[T, R](
         checkpoint_version=checkpoint_version,
         max_errors=max_errors,
         stop=stop,
+        drain=drain,
     )
 
 
@@ -334,6 +339,7 @@ async def _async_collected_map(
     checkpoint_version: Any = None,
     max_errors: int | None,
     stop: StopToken | None = None,
+    drain: float | None = None,
 ) -> ParallelResult[Any]:
     """The async collected-map engine: bounded admission through a window.
 
@@ -355,6 +361,7 @@ async def _async_collected_map(
     meta: list[tuple[int, float]] = []
     keys: list[str | int | bytes | None] = []
     in_flight: dict[asyncio.Task[_Outcome], int] = {}
+    started: set[asyncio.Task[_Outcome]] = set()
     completions: asyncio.Queue[
         tuple[asyncio.Task[Any] | None, int, _Outcome | None, BaseException | None]
     ] = asyncio.Queue()
@@ -404,6 +411,7 @@ async def _async_collected_map(
             async with semaphore:
                 if limiter:
                     await limiter.wait_async()
+                started.add(task)
                 outcome = await _async_execute_outcome(
                     fn, item, retry, task_timeout=task_timeout, limiter=limiter
                 )
@@ -627,41 +635,44 @@ async def _async_collected_map(
         else:
             await _drive()
 
+        unstarted_indices: list[int] = []
+        if halt.stopped:
+            _drain_completions()
+            if drain is not None and in_flight:
+                # Cancel tasks still queued on semaphore/limiter; give
+                # already-started tasks up to `drain` seconds to finish cleanly.
+                to_cancel = [t for t in list(in_flight) if t not in started]
+                for t in to_cancel:
+                    unstarted_indices.append(in_flight.pop(t))
+                    t.cancel()
+                if to_cancel:
+                    await asyncio.gather(*to_cancel, return_exceptions=True)
+                if in_flight and drain > 0:
+                    await asyncio.wait(set(in_flight), timeout=drain)
+                _drain_completions()
+
+        unresolved = list(in_flight.values()) + unstarted_indices
         if halt.timed_out:
             assert timeout is not None
-            # Tasks enqueue before they return, so this FIFO contains every
-            # completion available to salvage without unordered task scans.
-            _drain_completions()
-            _mark_timeout_indices(results, in_flight.values(), timeout)
+            _mark_timeout_indices(results, unresolved, timeout)
             if total is not None:
                 for idx in range(len(results), total):
                     results.append(_timeout_failure(timeout, idx))
                     meta.append((0, 0.0))
                     keys.append(None)
         elif halt.aborted:
-            # Salvage completions that raced the stop, cancel the rest.
-            _drain_completions()
             reason = f"aborted after {failures} failures (max_errors={max_errors})"
-            for idx in in_flight.values():
+            for idx in unresolved:
                 if results[idx] is _PENDING:
                     results[idx] = _Failure(Aborted(reason))
-            # Never touch the source after the stop: a poison, blocking, or
-            # infinite input must not be consumed post-abort. Sized inputs
-            # get placeholders by count; unsized yield a shorter result.
             if total is not None:
                 pad = total - len(results)
                 results.extend(_Failure(Aborted(reason)) for _ in range(pad))
                 meta.extend((0, 0.0) for _ in range(pad))
                 keys.extend(None for _ in range(pad))
         elif halt.cancelled:
-            # Salvage completions that raced the stop; asyncio CAN
-            # cancel in-flight tasks (the honest asymmetry vs sync,
-            # where running threads finish in the background). The
-            # cancellations happen in the finally below; here every
-            # unresolved slot is marked.
-            _drain_completions()
             reason = "cancelled by StopToken"
-            for idx in in_flight.values():
+            for idx in unresolved:
                 if results[idx] is _PENDING:
                     results[idx] = _Failure(Cancelled(reason))
             if total is not None:
@@ -700,6 +711,7 @@ async def async_parallel_starmap[R](
     window_size: int | None = None,
     retry: Retry | None = None,
     item_key: Callable[[tuple[Any, ...]], str | int | bytes] | None = None,
+    drain: float | None = None,
 ) -> ParallelResult[R]:
     """Like ``async_parallel_map`` but unpacks each item as ``fn(*args)``.
 
@@ -721,6 +733,7 @@ async def async_parallel_starmap[R](
         window_size=window_size,
         retry=retry,
         item_key=item_key,
+        drain=drain,
     )
 
 

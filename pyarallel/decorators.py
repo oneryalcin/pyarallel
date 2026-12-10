@@ -49,6 +49,7 @@ from .aio import (
 )
 from .core import (
     ExecutorType,
+    InterruptMode,
     SyncMapOptions,
     SyncStarmapOptions,
     SyncStreamOptions,
@@ -87,7 +88,7 @@ def _merge_opts(
 
 
 # Decorator defaults an engine surface doesn't accept (see _merge_opts).
-_STREAM_DROP = ("timeout", "on_result")
+_STREAM_DROP = ("timeout", "on_result", "drain", "interrupt")
 _STARMAP_DROP = ("max_errors",)
 
 
@@ -148,13 +149,18 @@ class _ParallelFunc[**P, R]:
         rate_limit: Limiter | RateLimit | float | None,
         retry: Retry | None = None,
         timeout: float | None = None,
+        drain: float | None = None,
+        interrupt: InterruptMode = "raise",
         window_size: int | None = None,
         max_errors: int | None = None,
         on_progress: Callable[[int, int], None] | None = None,
         on_result: Callable[[ItemResult[R]], None] | None = None,
     ) -> None:
         self.__wrapped__: Callable[P, R] = fn
-        self._defaults: dict[str, Any] = {"executor": executor}
+        self._defaults: dict[str, Any] = {
+            "executor": executor,
+            "interrupt": interrupt,
+        }
         # None at the DECORATOR level means "no default" (there is
         # nothing above the decorator to inherit from) — per-call
         # presence-sentinel semantics are unchanged.
@@ -163,6 +169,7 @@ class _ParallelFunc[**P, R]:
             "rate_limit": rate_limit,
             "retry": retry,
             "timeout": timeout,
+            "drain": drain,
             "window_size": window_size,
             "max_errors": max_errors,
             "on_progress": on_progress,
@@ -286,6 +293,8 @@ def parallel[R](
     rate_limit: Limiter | RateLimit | float | None = None,
     retry: Retry | None = None,
     timeout: float | None = None,
+    drain: float | None = None,
+    interrupt: InterruptMode = "raise",
     window_size: int | None = None,
     max_errors: int | None = None,
     on_progress: Callable[[int, int], None] | None = None,
@@ -300,6 +309,8 @@ def parallel(
     rate_limit: Limiter | RateLimit | float | None = None,
     retry: Retry | None = None,
     timeout: float | None = None,
+    drain: float | None = None,
+    interrupt: InterruptMode = "raise",
     window_size: int | None = None,
     max_errors: int | None = None,
     on_progress: Callable[[int, int], None] | None = None,
@@ -313,6 +324,8 @@ def parallel(
     rate_limit: Limiter | RateLimit | float | None = None,
     retry: Retry | None = None,
     timeout: float | None = None,
+    drain: float | None = None,
+    interrupt: InterruptMode = "raise",
     window_size: int | None = None,
     max_errors: int | None = None,
     on_progress: Callable[[int, int], None] | None = None,
@@ -350,6 +363,8 @@ def parallel(
         "rate_limit": rate_limit,
         "retry": retry,
         "timeout": timeout,
+        "drain": drain,
+        "interrupt": interrupt,
         "window_size": window_size,
         "max_errors": max_errors,
         "on_progress": on_progress,
@@ -421,6 +436,7 @@ class _AsyncParallelFunc[**P, R]:
         retry: Retry | None = None,
         timeout: float | None = None,
         task_timeout: float | None = None,
+        drain: float | None = None,
         window_size: int | None = None,
         max_errors: int | None = None,
         on_progress: Callable[[int, int], None] | None = None,
@@ -433,6 +449,7 @@ class _AsyncParallelFunc[**P, R]:
             "retry": retry,
             "timeout": timeout,
             "task_timeout": task_timeout,
+            "drain": drain,
             "window_size": window_size,
             "max_errors": max_errors,
             "on_progress": on_progress,
@@ -569,6 +586,7 @@ def async_parallel[R](
     retry: Retry | None = None,
     timeout: float | None = None,
     task_timeout: float | None = None,
+    drain: float | None = None,
     window_size: int | None = None,
     max_errors: int | None = None,
     on_progress: Callable[[int, int], None] | None = None,
@@ -583,6 +601,7 @@ def async_parallel(
     retry: Retry | None = None,
     timeout: float | None = None,
     task_timeout: float | None = None,
+    drain: float | None = None,
     window_size: int | None = None,
     max_errors: int | None = None,
     on_progress: Callable[[int, int], None] | None = None,
@@ -596,6 +615,7 @@ def async_parallel(
     retry: Retry | None = None,
     timeout: float | None = None,
     task_timeout: float | None = None,
+    drain: float | None = None,
     window_size: int | None = None,
     max_errors: int | None = None,
     on_progress: Callable[[int, int], None] | None = None,
@@ -619,6 +639,7 @@ def async_parallel(
         "retry": retry,
         "timeout": timeout,
         "task_timeout": task_timeout,
+        "drain": drain,
         "window_size": window_size,
         "max_errors": max_errors,
         "on_progress": on_progress,

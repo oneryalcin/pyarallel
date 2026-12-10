@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- New: opt-in bounded `drain=` on `parallel_map`, `parallel_starmap`,
+  `async_parallel_map`, `async_parallel_starmap`, and `@parallel` /
+  `@async_parallel` (#55). When a run stops (`StopToken`, `max_errors`, or
+  `timeout=`), queued items cancel immediately while already-running items get
+  up to `drain` seconds to finish so their real outcomes land in the result and
+  checkpoint instead of being lost and re-run on resume.
+- New: `interrupt="stop"` on sync `parallel_map`, `parallel_starmap`, and
+  `@parallel` (#56). Installs a scoped `SIGINT` handler on the main thread so
+  the first Ctrl-C stops the run cooperatively (returning `RunStatus.CANCELLED`
+  and honoring `drain=`), while a second Ctrl-C raises `KeyboardInterrupt`
+  immediately.
+
 ## 0.11.0 — 2026-07-14 — observable, resumable production jobs
 
 - New: `checkpoint_info(path)` inspects an existing checkpoint without loading

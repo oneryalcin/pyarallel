@@ -310,11 +310,47 @@ rows are kept, and the result reports `RunStatus.CANCELLED` with
 unresolved slots marked `Cancelled`. Cancel latency is ~100ms even
 while rate-limit-paced (waits are sliced when a token is present).
 
-Stated honestly: the **async** engine cancels in-flight tasks; the
-**sync** engine cannot kill running threads — in-flight items finish in
-the background (their slots still read `Cancelled`: the result was not
-delivered to this run). A token is a latch, not a pulse — once stopped,
-every run given it cancels immediately; use a fresh token per campaign.
+Stated honestly: without `drain=`, the **async** engine cancels in-flight
+tasks while the **sync** engine cannot kill running threads — in-flight items
+keep running in the background after `parallel_map` returns (their slots read
+`Cancelled` and late completions miss the checkpoint).
+
+For side-effecting or checkpointed jobs, opt into a bounded **`drain=`**
+window (and **`interrupt="stop"`** for interactive Ctrl-C handling on sync
+runs):
+
+```python
+from pyarallel import RunStatus, StopToken, parallel_map
+
+token = StopToken()
+result = parallel_map(
+    call_api,
+    items,
+    workers=8,
+    stop=token,
+    drain=30.0,
+    interrupt="stop",
+    checkpoint="run.ckpt",
+)
+if result.status is RunStatus.CANCELLED:
+    ...  # items that finished within 30s are in both result and checkpoint
+```
+
+- **`drain=seconds`** (sync and async collected maps): queued items are
+  cancelled immediately, while already-running items get up to `drain` seconds
+  to finish so their real outcomes land in the result and checkpoint. Anything
+  still running when `drain` expires is marked `Cancelled` / `Aborted` /
+  `TimeoutError` (and on sync runs may still finish in the background). Inside
+  multi-step tasks (e.g., paginated loops), check `token.stopped` before each
+  request if you want zero further outbound calls after a stop.
+- **`interrupt="stop"`** (sync collected maps, main thread only): the first
+  Ctrl-C stops the run cooperatively and returns a `RunStatus.CANCELLED`
+  result (honoring `drain=` if set); a second Ctrl-C raises
+  `KeyboardInterrupt` immediately. The previous `SIGINT` handler is always
+  restored on return.
+
+A token is a latch, not a pulse — once stopped, every run given it cancels
+immediately; use a fresh token per campaign.
 
 Collected APIs only (`parallel_map` / `async_parallel_map` and
 decorator `.map()`): streaming already has cooperative stop by
