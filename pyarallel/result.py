@@ -76,6 +76,20 @@ class Aborted(RuntimeError):
     """
 
 
+class Skipped(RuntimeError):
+    """An item was skipped without running because its ``KeyedBreaker`` is open.
+
+    Distinguishable from genuine failures and run-wide truncations:
+    ``isinstance(exc, Skipped)``. Carries ``.reason`` and ``.key`` so callers
+    can record or reschedule skipped targets separately from failed items.
+    """
+
+    def __init__(self, reason: str, *, key: str | int | bytes | None = None) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.key = key
+
+
 class _Failure:
     """Sentinel wrapping a failed task result."""
 
@@ -98,6 +112,7 @@ class _Outcome:
     error: Exception | None
     attempts: int
     duration: float
+    refused: bool = False
 
 
 def _item_result(

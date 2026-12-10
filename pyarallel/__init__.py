@@ -5,6 +5,7 @@ from .aio import (
     async_parallel_map,
     async_parallel_starmap,
 )
+from .breaker import KeyedBreaker
 from .checkpoint import CheckpointError, CheckpointInfo, checkpoint_info
 from .core import (
     parallel_iter,
@@ -14,7 +15,7 @@ from .core import (
 from .decorators import async_parallel, parallel
 from .limiter import Limiter, LimiterBackend, SqliteLimiterBackend
 from .policies import RateLimit, Retry
-from .result import Aborted, Cancelled, ItemResult, ParallelResult, RunStatus
+from .result import Aborted, Cancelled, ItemResult, ParallelResult, RunStatus, Skipped
 from .stop import StopToken
 
 __version__ = "0.11.0"
@@ -26,8 +27,10 @@ __all__ = [
     "Limiter",
     "LimiterBackend",
     "SqliteLimiterBackend",
+    "KeyedBreaker",
     "Aborted",
     "Cancelled",
+    "Skipped",
     "RunStatus",
     "StopToken",
     "CheckpointError",
