@@ -12,10 +12,11 @@ from __future__ import annotations
 
 import math
 import threading
-import time
 from collections import OrderedDict, deque
 from collections.abc import Callable
 from typing import Any
+
+from .clock import _SYSTEM_CLOCK, Clock
 
 KeyType = str | int | bytes
 
@@ -91,6 +92,7 @@ class KeyedBreaker:
         within: float = 600.0,
         cooldown: float | None = 3600.0,
         max_keys: int = 10_000,
+        clock: Clock | None = None,
     ) -> None:
         if (
             isinstance(threshold, bool)
@@ -123,39 +125,20 @@ class KeyedBreaker:
             raise ValueError(
                 f"KeyedBreaker max_keys must be an int >= 1, got {max_keys!r}"
             )
+        if clock is not None and not isinstance(clock, Clock):
+            raise TypeError(
+                f"KeyedBreaker clock must satisfy the Clock protocol, "
+                f"got {type(clock).__name__}"
+            )
         self._key_fn = key
         self._trip_on = trip_on
         self._threshold = threshold
         self._within = float(within)
         self._cooldown = float(cooldown) if cooldown is not None else None
         self._max_keys = max_keys
-        self._clock: Callable[[], float] = time.monotonic
+        self._clock: Clock = clock if clock is not None else _SYSTEM_CLOCK
         self._lock = threading.Lock()
         self._states: OrderedDict[KeyType, _KeyState] = OrderedDict()
-
-    @classmethod
-    def _with_clock(
-        cls,
-        *,
-        key: Callable[[Any], KeyType],
-        trip_on: Callable[[Exception], bool],
-        clock: Callable[[], float],
-        threshold: int = 2,
-        within: float = 600.0,
-        cooldown: float | None = 3600.0,
-        max_keys: int = 10_000,
-    ) -> KeyedBreaker:
-        """Construct a ``KeyedBreaker`` bound to a custom clock (test seam)."""
-        inst = cls(
-            key=key,
-            trip_on=trip_on,
-            threshold=threshold,
-            within=within,
-            cooldown=cooldown,
-            max_keys=max_keys,
-        )
-        inst._clock = clock
-        return inst
 
     def _evict_if_full_locked(self, now: float) -> None:
         """Evict oldest closed/expired keys first so active open circuits survive."""
@@ -202,7 +185,7 @@ class KeyedBreaker:
             self._states.move_to_end(k)
             if state.open_until is None:
                 return True, False
-            now = self._clock()
+            now = self._clock.now()
             if now < state.open_until:
                 return False, False
             if state.probing:
@@ -236,7 +219,7 @@ class KeyedBreaker:
                 self._on_probe_aborted(k)
             raise
         with self._lock:
-            now = self._clock()
+            now = self._clock.now()
             if is_refused:
                 state = self._get_or_create_locked(k, now)
                 if is_probe:
@@ -275,7 +258,7 @@ class KeyedBreaker:
             state = self._states.get(key)
             if state is None or state.open_until is None:
                 return False
-            return self._clock() < state.open_until
+            return self._clock.now() < state.open_until
 
     def reset(self, key: KeyType | None = None) -> None:
         """Close the breaker for *key*, or for all keys when *key* is ``None``."""

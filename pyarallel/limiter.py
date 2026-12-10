@@ -296,7 +296,6 @@ class Limiter:
         "_not_before",
         "_lock",
         "_clock",
-        "_clock_obj",
         "_backend",
         "_key",
     )
@@ -317,6 +316,11 @@ class Limiter:
                 "adaptive=True cannot be combined with a shared backend "
                 "(process-local rate cuts would diverge across processes)"
             )
+        if clock is not None and backend is not None:
+            raise ValueError(
+                "clock= cannot be combined with a shared backend "
+                "(backend pacing uses the backend's own wall clock)"
+            )
         if clock is not None and not isinstance(clock, Clock):
             raise TypeError(
                 f"Limiter clock must satisfy the Clock protocol, "
@@ -332,9 +336,8 @@ class Limiter:
         self._capacity = float(rate_limit.burst)
         self._tokens = self._capacity
         self._lock = threading.Lock()
-        self._clock_obj: Clock = clock if clock is not None else _SYSTEM_CLOCK
-        self._clock: Callable[[], float] = self._clock_obj.now
-        self._updated = self._clock()
+        self._clock: Clock = clock if clock is not None else _SYSTEM_CLOCK
+        self._updated = self._clock.now()
         self._not_before = 0.0
         self._backend = backend
         self._key = key
@@ -361,7 +364,7 @@ class Limiter:
         if not self._adaptive:
             return
         with self._lock:
-            now = self._clock()
+            now = self._clock.now()
             if sent_at is not None and sent_at <= self._last_cut:
                 return
             self._last_cut = now
@@ -377,7 +380,7 @@ class Limiter:
         with self._lock:
             if self._rate >= self._ceiling:
                 return
-            now = self._clock()
+            now = self._clock.now()
             step = min(self._ai_per_s / self._rate, self._ceiling * _AIMD_MAX_STEP_FRAC)
             self._set_rate_locked(self._rate + step, now)
 
@@ -391,7 +394,7 @@ class Limiter:
         if self._backend is not None:
             return max(0.0, float(self._backend.acquire(self._key, self._spec)))
         with self._lock:
-            now = self._clock()
+            now = self._clock.now()
             if self._not_before > now:
                 return self._not_before - now
             elapsed = max(0.0, now - self._updated)
@@ -401,20 +404,6 @@ class Limiter:
                 self._tokens -= 1.0
                 return 0.0
             return max((1.0 - self._tokens) / self._rate, _MIN_WAIT)
-
-    @classmethod
-    def _with_clock(
-        cls,
-        rate_limit: RateLimit,
-        clock: Callable[[], float],
-        *,
-        adaptive: bool = False,
-    ) -> Limiter:
-        """Construct a ``Limiter`` bound to a custom monotonic clock (test seam)."""
-        inst = cls(rate_limit, adaptive=adaptive)
-        inst._clock = clock
-        inst._updated = clock()
-        return inst
 
     def _wait_interruptible(
         self,
@@ -427,20 +416,20 @@ class Limiter:
         that event rather than ``time.sleep`` so cancellation wakes up
         immediately with zero polling and zero token consumption.
         """
-        deadline = (self._clock() + timeout) if timeout is not None else None
+        deadline = (self._clock.now() + timeout) if timeout is not None else None
         while True:
             if stop_wait is not None and stop_wait(0.0):
                 return False
             delay = self._try_acquire()
             if delay <= 0:
                 return True
-            if deadline is not None and self._clock() + delay > deadline:
+            if deadline is not None and self._clock.now() + delay > deadline:
                 return False
-            if stop_wait is not None and self._clock_obj is _SYSTEM_CLOCK:
+            if stop_wait is not None and self._clock is _SYSTEM_CLOCK:
                 if stop_wait(delay):
                     return False
             else:
-                self._clock_obj.sleep(delay)
+                self._clock.sleep(delay)
 
     def wait(self, timeout: float | None = None) -> bool:
         """Block the calling thread until a token is granted.
@@ -454,16 +443,22 @@ class Limiter:
         """
         return self._wait_interruptible(timeout=timeout)
 
-    async def wait_async(self) -> None:
-        """Await until a token is granted."""
+    async def _wait_async_deadline(self, deadline: float | None = None) -> bool:
+        """Await until a token is granted, or return ``False`` if *deadline* expires."""
         while True:
             if self._backend is not None:
                 delay = await asyncio.to_thread(self._try_acquire)
             else:
                 delay = self._try_acquire()
             if delay <= 0:
-                return
-            await self._clock_obj.asleep(delay)
+                return True
+            if deadline is not None and self._clock.now() + delay > deadline:
+                return False
+            await self._clock.asleep(delay)
+
+    async def wait_async(self) -> None:
+        """Await until a token is granted."""
+        await self._wait_async_deadline()
 
     async def _pause_async(self, seconds: float) -> None:
         if self._backend is not None:
@@ -487,7 +482,7 @@ class Limiter:
             self._backend.pause(self._key, seconds)
             return
         with self._lock:
-            now = self._clock()
+            now = self._clock.now()
             deadline = now + seconds
             if deadline > self._not_before:
                 if self._updated < now:
@@ -512,7 +507,7 @@ class Limiter:
                 "_probe() is only supported for in-memory Limiters"
             )
         with self._lock:
-            now = self._clock()
+            now = self._clock.now()
             if self._not_before > now:
                 extra = (
                     0.0

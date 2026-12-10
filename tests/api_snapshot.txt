@@ -20,7 +20,7 @@ ItemResult (class)(index: 'int', value: 'R | None | object' = <sentinel>, error:
   ItemResult.key (attribute)
   ItemResult.ok (property)
   ItemResult.value (attribute)
-KeyedBreaker (class)(*, key: 'Callable[[Any], KeyType]', trip_on: 'Callable[[Exception], bool]', threshold: 'int' = 2, within: 'float' = 600.0, cooldown: 'float | None' = 3600.0, max_keys: 'int' = 10000) -> 'None'
+KeyedBreaker (class)(*, key: 'Callable[[Any], KeyType]', trip_on: 'Callable[[Exception], bool]', threshold: 'int' = 2, within: 'float' = 600.0, cooldown: 'float | None' = 3600.0, max_keys: 'int' = 10000, clock: 'Clock | None' = None) -> 'None'
   KeyedBreaker.is_open(self, key: 'KeyType') -> 'bool'
   KeyedBreaker.reset(self, key: 'KeyType | None' = None) -> 'None'
 Limiter (class)(rate_limit: 'RateLimit', *, adaptive: 'bool' = False, backend: 'LimiterBackend | None' = None, key: 'str' = 'default', clock: 'Clock | None' = None) -> 'None'

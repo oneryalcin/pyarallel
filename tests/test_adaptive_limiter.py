@@ -13,17 +13,7 @@ from pyarallel import (
     async_parallel_map,
     parallel_map,
 )
-
-
-class _FakeClock:
-    def __init__(self, start: float = 100.0) -> None:
-        self.now = start
-
-    def __call__(self) -> float:
-        return self.now
-
-    def advance(self, seconds: float) -> None:
-        self.now += seconds
+from pyarallel.testing import FakeClock
 
 
 class _HttpError(Exception):
@@ -45,30 +35,28 @@ class TestAdaptiveLimiterUnit:
     def test_multiplicative_decrease_doubles_pacing_delay_and_clamps_floor(
         self,
     ) -> None:
-        clock = _FakeClock()
-        limiter = Limiter._with_clock(
-            RateLimit(100, "second", burst=1), clock, adaptive=True
-        )
+        clock = FakeClock(start=100.0)
+        limiter = Limiter(RateLimit(100, "second", burst=1), adaptive=True, clock=clock)
         assert limiter._try_acquire() == 0.0
         assert limiter._probe() == pytest.approx(0.01)  # 1/100s
 
-        limiter._on_throttle(sent_at=clock())
+        limiter._on_throttle(sent_at=clock.now())
         assert limiter.rate == pytest.approx(50.0)
         # Actual pacing cost doubled: 1/50s = 0.02s
         assert limiter._probe() == pytest.approx(0.02)
 
         clock.advance(1.0)
-        limiter._on_throttle(sent_at=clock())
+        limiter._on_throttle(sent_at=clock.now())
         assert limiter.rate == pytest.approx(25.0)
 
         for _ in range(20):
             clock.advance(1.0)
-            limiter._on_throttle(sent_at=clock())
+            limiter._on_throttle(sent_at=clock.now())
         assert limiter.rate == pytest.approx(2.0)
 
     def test_debounces_same_tick_and_pre_cut_concurrent_throttles(self) -> None:
-        clock = _FakeClock(start=10.0)
-        limiter = Limiter._with_clock(RateLimit(100, "second"), clock, adaptive=True)
+        clock = FakeClock(start=10.0)
+        limiter = Limiter(RateLimit(100, "second"), adaptive=True, clock=clock)
         # Same-tick concurrent throttles (sent_at == now): at most one cut.
         limiter._on_throttle(sent_at=10.0)
         limiter._on_throttle(sent_at=10.0)
@@ -80,29 +68,29 @@ class TestAdaptiveLimiterUnit:
         assert limiter.rate == pytest.approx(50.0)
 
         # Fresh request sent strictly after last_cut (10.1 > 10.0) cuts again.
-        fresh_sent = clock()
+        fresh_sent = clock.now()
         clock.advance(0.1)
         limiter._on_throttle(sent_at=fresh_sent)
         assert limiter.rate == pytest.approx(25.0)
 
     def test_low_rate_and_floored_limiter_ramps_smoothly(self) -> None:
         """Regression: 1 success at low rate / floor must not jump to ceiling."""
-        clock = _FakeClock()
+        clock = FakeClock(start=100.0)
         for spec in (RateLimit(1, "second"), RateLimit(10, "minute")):
-            limiter = Limiter._with_clock(spec, clock, adaptive=True)
+            limiter = Limiter(spec, adaptive=True, clock=clock)
             ceiling = spec.per_second
             for _ in range(10):
                 clock.advance(1.0)
-                limiter._on_throttle(sent_at=clock())
+                limiter._on_throttle(sent_at=clock.now())
             before = limiter.rate
             limiter._on_success()
             assert limiter.rate - before <= ceiling * 0.05 + 1e-12
             assert limiter.rate < ceiling
 
     def test_additive_increase_recovers_to_ceiling_and_never_exceeds(self) -> None:
-        clock = _FakeClock()
-        limiter = Limiter._with_clock(RateLimit(100, "second"), clock, adaptive=True)
-        limiter._on_throttle(sent_at=clock())
+        clock = FakeClock(start=100.0)
+        limiter = Limiter(RateLimit(100, "second"), adaptive=True, clock=clock)
+        limiter._on_throttle(sent_at=clock.now())
         assert limiter.rate == pytest.approx(50.0)
 
         prev = limiter.rate
@@ -115,12 +103,10 @@ class TestAdaptiveLimiterUnit:
         assert limiter.rate == pytest.approx(100.0)
 
     def test_throttle_before_pause_accrues_at_post_cut_rate(self) -> None:
-        clock = _FakeClock(start=10.0)
-        limiter = Limiter._with_clock(
-            RateLimit(10, "second", burst=1), clock, adaptive=True
-        )
+        clock = FakeClock(start=10.0)
+        limiter = Limiter(RateLimit(10, "second", burst=1), adaptive=True, clock=clock)
         assert limiter._try_acquire() == 0.0  # tokens = 0
-        limiter._on_throttle(sent_at=clock())  # rate: 10 -> 5
+        limiter._on_throttle(sent_at=clock.now())  # rate: 10 -> 5
         limiter.pause(0.1)  # 0.1s * 5/s = 0.5 tokens at deadline
         clock.advance(0.1)
         # Still needs 0.5 tokens at 5/s = 0.1s more

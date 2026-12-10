@@ -53,12 +53,16 @@ class FakeClock:
 
     def sleep(self, seconds: float) -> None:
         """Advance virtual time by *seconds* without blocking."""
+        if isinstance(seconds, bool) or not math.isfinite(seconds):
+            raise ValueError(f"FakeClock sleep must be finite, got {seconds!r}")
         if seconds <= 0:
             return
         self.advance(seconds)
 
     async def asleep(self, seconds: float) -> None:
         """Advance virtual time by *seconds* and yield once to the event loop."""
+        if isinstance(seconds, bool) or not math.isfinite(seconds):
+            raise ValueError(f"FakeClock asleep must be finite, got {seconds!r}")
         if seconds > 0:
             self.advance(seconds)
         await asyncio.sleep(0)

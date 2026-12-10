@@ -31,18 +31,7 @@ from pyarallel import (  # noqa: E402
     parallel_iter,
     parallel_map,
 )
-
-
-class _FakeClock:
-    def __init__(self, start: float = 100.0) -> None:
-        self.now = start
-
-    def __call__(self) -> float:
-        return self.now
-
-    def advance(self, seconds: float) -> None:
-        self.now += seconds
-
+from pyarallel.testing import FakeClock  # noqa: E402
 
 # --- Limiter invariants (deterministic fake clock) --------------------------
 
@@ -70,10 +59,10 @@ def test_limiter_budget_and_zero_leak_invariants(
     steps: list[tuple[str, float]],
 ) -> None:
     """Grants never exceed burst + rate * elapsed; abandoned waits leak 0 tokens."""
-    clock = _FakeClock(start=100.0)
-    limiter = Limiter._with_clock(RateLimit(rate, "second", burst=burst), clock)
+    clock = FakeClock(start=100.0)
+    limiter = Limiter(RateLimit(rate, "second", burst=burst), clock=clock)
 
-    start = clock.now
+    start = clock.now()
     grants = 0
     for action, amount in steps:
         if action == "advance":
@@ -97,7 +86,7 @@ def test_limiter_budget_and_zero_leak_invariants(
             # or wait(timeout=0.0) when no token is available: 0 tokens leaked.
             before = limiter._probe()
             if before > 0:
-                granted = limiter._wait_interruptible(stop_wait=lambda d: d > 0)
+                granted = limiter._wait_interruptible(stop_wait=lambda _d: True)
                 assert not granted
                 assert not limiter.wait(timeout=0.0)
                 after = limiter._probe()
@@ -107,7 +96,7 @@ def test_limiter_budget_and_zero_leak_invariants(
             if delay == 0.0:
                 grants += 1
 
-    elapsed = clock.now - start
+    elapsed = clock.now() - start
     # Upper bound: initial burst + accrued tokens over elapsed time (with float slack).
     assert grants <= burst + rate * elapsed + 1e-6
 

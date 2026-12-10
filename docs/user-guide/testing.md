@@ -159,8 +159,20 @@ def test_retry_after_pauses_in_virtual_time():
         jitter=False,
         clock=clock,
     )
+    headers = Message()
+    headers["Retry-After"] = "7"
+    calls = {"n": 0}
+
+    def fetch(x):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise urllib.error.HTTPError(
+                "http://api", 429, "Too Many Requests", headers, io.BytesIO()
+            )
+        return x
+
     result = parallel_map(
-        throttled_then_ok(),
+        fetch,
         [1, 2],
         rate_limit=limiter,
         retry=retry,
@@ -168,13 +180,14 @@ def test_retry_after_pauses_in_virtual_time():
         sequential=True,
     )
     assert result.ok
-    assert clock.now() >= 0.0
+    assert clock.now() >= 7.0
 ```
 
 `FakeClock.sleep()` and `FakeClock.asleep()` advance virtual time immediately
 without blocking, so a 7-second `Retry-After` pause or a 60-second rate-limit
-window finishes in milliseconds while `clock.now()` records the exact virtual
-elapsed time.
+window finishes in milliseconds. Virtual sleeps are additive across concurrent
+workers: elapsed time is exact under `sequential=True` or `concurrency=1`, and
+lower-bounded (`>=`) under higher concurrency.
 
 ## Checkpoint tests: count the calls
 

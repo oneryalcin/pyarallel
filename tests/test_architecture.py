@@ -61,7 +61,7 @@ _ALLOWED_INTERNAL_IMPORTS: dict[str, set[str]] = {
         "result",
         "stop",
     },
-    "breaker": set(),
+    "breaker": {"clock"},
     "checkpoint": set(),
     "clock": set(),
     "core": {

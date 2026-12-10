@@ -12,10 +12,13 @@ import pytest
 
 from pyarallel import (
     Clock,
+    KeyedBreaker,
     Limiter,
     RateLimit,
     Retry,
     RunStatus,
+    SqliteLimiterBackend,
+    StopToken,
     async_parallel,
     async_parallel_iter,
     async_parallel_map,
@@ -78,6 +81,18 @@ class TestFakeClock:
         clock = FakeClock()
         with pytest.raises(ValueError, match="finite"):
             clock.advance(bad)
+
+    @pytest.mark.parametrize("bad", [True, False, math.nan, math.inf, -math.inf])
+    def test_rejects_invalid_sleep_and_asleep(self, bad: Any) -> None:
+        clock = FakeClock()
+        with pytest.raises(ValueError, match="finite"):
+            clock.sleep(bad)
+
+        async def _bad_asleep() -> None:
+            await clock.asleep(bad)
+
+        with pytest.raises(ValueError, match="finite"):
+            asyncio.run(_bad_asleep())
 
     def test_thread_safe_concurrent_advances(self) -> None:
         clock = FakeClock()
@@ -232,17 +247,23 @@ class TestRetryBackoffAndEntriesWithFakeClock:
         assert result.item_results()[0].attempts == 3
         # Attempt 0 fails -> sleep(10), attempt 1 fails -> sleep(20)
         assert clock.now() == pytest.approx(30.0)
+        assert result.item_results()[0].duration == pytest.approx(30.0)
         assert time.perf_counter() - wall_start < 0.2
 
-    def test_map_clock_drives_private_rate_limit_and_timeout(self) -> None:
+    @pytest.mark.parametrize("sequential", [True, False])
+    def test_map_clock_drives_private_rate_limit_and_timeout(
+        self, sequential: bool
+    ) -> None:
         clock = FakeClock()
         result = parallel_map(
             lambda x: x,
             range(10),
+            workers=1,
+            window_size=1,
             rate_limit=RateLimit(1, "second"),
             timeout=3.5,
             clock=clock,
-            sequential=True,
+            sequential=sequential,
         )
         assert result.status is RunStatus.TIMED_OUT
         # t=0 (item 0), t=1 (item 1), t=2 (item 2), t=3 (item 3); item 4 needs t=4 > 3.5
@@ -268,8 +289,96 @@ class TestRetryBackoffAndEntriesWithFakeClock:
 
         status, ok_count, virtual_now = asyncio.run(_run())
         assert status is RunStatus.TIMED_OUT
-        assert ok_count < 10
-        assert virtual_now >= 3.0
+        assert ok_count == 4
+        assert virtual_now <= 3.5
+
+    def test_async_all_succeeded_does_not_mark_timed_out_at_boundary(self) -> None:
+        """Regression: finishing the final item at/past deadline must stay COMPLETED."""
+
+        async def _run() -> RunStatus:
+            clock = FakeClock()
+
+            async def work(x: int) -> int:
+                await clock.asleep(5.0)
+                return x
+
+            result = await async_parallel_map(
+                work, [1], concurrency=1, timeout=4.0, clock=clock
+            )
+            assert result.values() == [1]
+            return result.status
+
+        assert asyncio.run(_run()) is RunStatus.COMPLETED
+
+    def test_stop_token_with_fake_clock(self) -> None:
+        clock = FakeClock()
+        token = StopToken()
+        calls = 0
+
+        def work(x: int) -> int:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                token.stop()
+                raise RuntimeError("trigger cancel before backoff")
+            return x
+
+        res = parallel_map(
+            work,
+            [1, 2],
+            retry=Retry(attempts=3, backoff=60.0, jitter=False, clock=clock),
+            stop=token,
+            clock=clock,
+            sequential=True,
+        )
+        assert res.status is RunStatus.CANCELLED
+        assert clock.now() == 0.0  # cancelled before sleeping 60s
+
+    def test_clock_mismatch_and_backend_clock_rejected(self, tmp_path: Any) -> None:
+        c1, c2 = FakeClock(), FakeClock()
+        with pytest.raises(ValueError, match="does not match"):
+            parallel_map(
+                lambda x: x,
+                [1],
+                rate_limit=Limiter(RateLimit(10), clock=c1),
+                clock=c2,
+                sequential=True,
+            )
+        with pytest.raises(ValueError, match="does not match"):
+            parallel_map(
+                lambda x: x,
+                [1],
+                retry=Retry(clock=c1),
+                clock=c2,
+                sequential=True,
+            )
+        with pytest.raises(ValueError, match="does not match"):
+            parallel_map(
+                lambda x: x,
+                [1],
+                breaker=KeyedBreaker(key=str, trip_on=lambda _: True, clock=c1),
+                clock=c2,
+                sequential=True,
+            )
+        with (
+            SqliteLimiterBackend(tmp_path / "q.db") as backend,
+            pytest.raises(ValueError, match="shared backend"),
+        ):
+            Limiter(RateLimit(10), backend=backend, clock=c1)
+
+        async def _async_mismatch() -> None:
+            async def noop(x: int) -> int:
+                return x
+
+            await async_parallel_map(
+                noop,
+                [1],
+                rate_limit=Limiter(RateLimit(10), clock=c1),
+                clock=c2,
+            )
+
+        with pytest.raises(ValueError, match="does not match"):
+            asyncio.run(_async_mismatch())
 
     def test_starmap_iter_and_decorators_forward_clock(self) -> None:
         clock = FakeClock()
@@ -362,6 +471,9 @@ class TestRetryBackoffAndEntriesWithFakeClock:
 
         with pytest.raises(ValueError, match="executor='thread'"):
             parallel_map(lambda x: x, [1], executor="process", clock=FakeClock())
+
+        with pytest.raises(ValueError, match="executor='thread'"):
+            parallel_map(lambda x: x, [1], executor="interpreter", clock=FakeClock())
 
         with pytest.raises(ValueError, match="executor='thread'"):
             parallel_map(

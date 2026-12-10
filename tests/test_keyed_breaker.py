@@ -19,17 +19,7 @@ from pyarallel import (
     parallel_map,
     parallel_starmap,
 )
-
-
-class _FakeClock:
-    def __init__(self, start: float = 100.0) -> None:
-        self.now = start
-
-    def __call__(self) -> float:
-        return self.now
-
-    def advance(self, seconds: float) -> None:
-        self.now += seconds
+from pyarallel.testing import FakeClock
 
 
 class _RefusedError(Exception):
@@ -118,8 +108,8 @@ class TestKeyedBreaker:
         assert isinstance(irs[1].error, Skipped)
 
     def test_half_open_probe_with_fake_clock_closes_or_reopens(self) -> None:
-        clock = _FakeClock(start=1000.0)
-        breaker = KeyedBreaker._with_clock(
+        clock = FakeClock(start=1000.0)
+        breaker = KeyedBreaker(
             key=lambda host: host,
             trip_on=lambda exc: isinstance(exc, _RefusedError),
             clock=clock,
@@ -275,8 +265,8 @@ class TestKeyedBreaker:
 
     async def test_external_async_cancel_releases_half_open_probe_slot(self) -> None:
         """Regression: cancelling async_parallel_map mid-probe must not wedge key."""
-        clock = _FakeClock(start=100.0)
-        breaker = KeyedBreaker._with_clock(
+        clock = FakeClock(start=100.0)
+        breaker = KeyedBreaker(
             key=str,
             trip_on=lambda exc: isinstance(exc, _RefusedError),
             clock=clock,
@@ -338,8 +328,8 @@ class TestKeyedBreaker:
             parallel_map(lambda x: x, [1], sequential=True, breaker=breaker_none)
 
     def test_lru_evicts_closed_keys_before_open_circuits(self) -> None:
-        clock = _FakeClock(start=100.0)
-        breaker = KeyedBreaker._with_clock(
+        clock = FakeClock(start=100.0)
+        breaker = KeyedBreaker(
             key=str,
             trip_on=lambda exc: isinstance(exc, _RefusedError),
             clock=clock,

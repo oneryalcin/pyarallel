@@ -170,7 +170,6 @@ def _execute_outcome(
     retry pacing wake immediately on cancellation instead of pinning the
     worker thread for a long ``Retry-After`` delay.
     """
-    start = time.perf_counter()
     attempts = retry.attempts if retry is not None else 1
     last_exc: Exception | None = None
     last_refused = False
@@ -185,6 +184,8 @@ def _execute_outcome(
             else _SYSTEM_CLOCK
         )
     )
+    now_fn = time.perf_counter if eff_clock is _SYSTEM_CLOCK else eff_clock.now
+    start = now_fn()
     if stop is not None and stop.stopped:
         return _Outcome(None, Cancelled("cancelled by StopToken"), 0, 0.0)
     for attempt in range(attempts):
@@ -194,7 +195,7 @@ def _execute_outcome(
                     None,
                     Cancelled("cancelled before retry"),
                     made,
-                    time.perf_counter() - start,
+                    now_fn() - start,
                 )
             if limiter is not None and not limiter._wait_interruptible(
                 stop_wait=stop_wait
@@ -203,10 +204,10 @@ def _execute_outcome(
                     None,
                     Cancelled("cancelled while waiting to retry"),
                     made,
-                    time.perf_counter() - start,
+                    now_fn() - start,
                 )
         made = attempt + 1
-        sent_at = limiter._clock() if limiter is not None else None
+        sent_at = limiter._clock.now() if limiter is not None else None
         try:
             value = fn(item)
         except Exception as exc:
@@ -243,7 +244,7 @@ def _execute_outcome(
                                 None,
                                 Cancelled("cancelled during retry backoff"),
                                 made,
-                                time.perf_counter() - start,
+                                now_fn() - start,
                             )
                     else:
                         if stop is not None and stop.stopped:
@@ -251,16 +252,14 @@ def _execute_outcome(
                                 None,
                                 Cancelled("cancelled during retry backoff"),
                                 made,
-                                time.perf_counter() - start,
+                                now_fn() - start,
                             )
                         eff_clock.sleep(delay)
         else:
             if limiter is not None:
                 limiter._on_success()
-            return _Outcome(value, None, made, time.perf_counter() - start)
-    return _Outcome(
-        None, last_exc, made, time.perf_counter() - start, refused=last_refused
-    )
+            return _Outcome(value, None, made, now_fn() - start)
+    return _Outcome(None, last_exc, made, now_fn() - start, refused=last_refused)
 
 
 def _validate_common(
@@ -499,6 +498,8 @@ def _validate_clock(
     executor: str,
     sequential: bool,
     retry: Retry | None,
+    rate_limit: Limiter | RateLimit | float | None = None,
+    breaker: KeyedBreaker | None = None,
 ) -> None:
     if clock is not None and not isinstance(clock, Clock):
         raise TypeError(
@@ -512,6 +513,22 @@ def _validate_clock(
             f"clock= is only supported with executor='thread' or "
             f"sequential=True, got executor={executor!r}"
         )
+    if clock is not None:
+        if isinstance(rate_limit, Limiter) and rate_limit._clock is not clock:
+            raise ValueError(
+                "clock= does not match the Limiter's clock; pass the same "
+                "Clock instance to both"
+            )
+        if retry is not None and retry.clock is not None and retry.clock is not clock:
+            raise ValueError(
+                "clock= does not match Retry.clock; pass the same Clock "
+                "instance to both"
+            )
+        if breaker is not None and breaker._clock is not clock:
+            raise ValueError(
+                "clock= does not match KeyedBreaker's clock; pass the same "
+                "Clock instance to both"
+            )
 
 
 def _build_task_fn(
@@ -705,7 +722,7 @@ def parallel_map[T, R](
     _validate_max_errors(max_errors)
     _validate_timeout(drain, "drain")
     _validate_interrupt(interrupt)
-    _validate_clock(clock, executor, sequential, retry)
+    _validate_clock(clock, executor, sequential, retry, rate_limit, breaker)
     if not sequential:
         # Debug mode ignores the pool entirely — a process-configured call
         # with a local worker_init must still be one flag away from inline.
@@ -1139,7 +1156,7 @@ def _collected_map(
             ) = None
             while True:
                 wait_timeout: float | None = None
-                if deadline is not None:
+                if deadline is not None and eff_clock is _SYSTEM_CLOCK:
                     wait_timeout = max(0.0, deadline - eff_clock.now())
                 if stop is not None:
                     wait_timeout = (
@@ -1673,7 +1690,7 @@ def parallel_iter[T, R](
     """
     _validate_common(workers, executor, window_size)
     _validate_max_errors(max_errors)
-    _validate_clock(clock, executor, sequential, retry)
+    _validate_clock(clock, executor, sequential, retry, rate_limit)
     if not sequential:
         _validate_worker_options(executor, worker_init, max_tasks_per_worker)
 
