@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- New: opt-in adaptive (AIMD) rate limiting on `Limiter(..., adaptive=True)`
+  with `Limiter.rate`, `on_throttle()`, `on_success()`, and
+  `Retry(throttle_if=...)` (prewired on `Retry.for_http()` for 429/503 without
+  cutting on connection errors) (#53).
+
 ## 0.11.0 — 2026-07-14 — observable, resumable production jobs
 
 - New: `checkpoint_info(path)` inspects an existing checkpoint without loading

@@ -85,3 +85,29 @@ default and per-call override like every other option.
 For guidance — headroom below the documented limit, when to share a
 `Limiter`, burst discipline — see
 [Best Practices](../user-guide/best-practices.md#rate-limiting).
+
+## Adaptive Rate Limiting (AIMD)
+
+When the real server quota is lower than your configured `RateLimit` (a shared
+API key, a mid-run tier change, or an API that throttles without `Retry-After`),
+opt into adaptive pacing with `adaptive=True`:
+
+```python
+from pyarallel import Limiter, RateLimit, Retry, parallel_map
+
+limiter = Limiter(RateLimit(100, "second"), adaptive=True)
+retry = Retry.for_http(on=(TimeoutError, ConnectionError))
+
+result = parallel_map(call_api, items, rate_limit=limiter, retry=retry)
+print(f"settled at {limiter.rate:.1f} req/s")
+```
+
+With `adaptive=True`, the configured `RateLimit` is the **ceiling**:
+
+- On any throttle signal (`Retry.for_http` 429/503 statuses, `Retry.wait_from`
+  waits, or a custom `Retry(throttle_if=...)`), the limiter halves its rate
+  (at most once per overload window, down to 2% of the ceiling) alongside any
+  `Retry-After` pause.
+- Connection errors retried by `Retry.for_http` (no HTTP status) do **not**
+  cut the rate.
+- On each successful call, the rate climbs additively back toward the ceiling.

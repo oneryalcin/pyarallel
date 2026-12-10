@@ -170,9 +170,12 @@ async def _async_execute_outcome(
     made = 0
     for attempt in range(attempts):
         made = attempt + 1
+        sent_at: float | None = None
         try:
             if attempt > 0 and limiter is not None:
                 await limiter.wait_async()
+            if limiter is not None:
+                sent_at = limiter._clock()
             if task_timeout is not None:
                 value = await asyncio.wait_for(fn(item), timeout=task_timeout)
             else:
@@ -180,10 +183,19 @@ async def _async_execute_outcome(
         except Exception as exc:
             last_exc = exc
             if retry is None or not retry._should_retry(exc):
+                if (
+                    limiter is not None
+                    and retry is not None
+                    and retry._is_throttle(exc)
+                ):
+                    limiter.on_throttle(sent_at)
                 break
             server_wait = retry._server_wait(exc)
-            if server_wait is not None and limiter is not None:
-                limiter.pause(server_wait)
+            if limiter is not None:
+                if server_wait is not None:
+                    limiter.pause(server_wait)
+                if server_wait is not None or retry._is_throttle(exc):
+                    limiter.on_throttle(sent_at)
             if attempt < attempts - 1:
                 delay = (
                     server_wait if server_wait is not None else retry._delay(attempt)
@@ -191,6 +203,8 @@ async def _async_execute_outcome(
                 if delay > 0:
                     await asyncio.sleep(delay)
         else:
+            if limiter is not None:
+                limiter.on_success()
             return _Outcome(value, None, made, time.perf_counter() - start)
     return _Outcome(None, last_exc, made, time.perf_counter() - start)
 
