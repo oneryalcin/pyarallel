@@ -173,7 +173,8 @@ orders = parallel_map(fetch_order, order_ids, rate_limit=limiter)  # same budget
 `burst` is the token-bucket capacity: how many calls may fire immediately
 before the sustained rate applies. The default of 1 gives smooth, evenly
 spaced pacing. One instance works concurrently across threads *and* event
-loops — sync and async calls can share a budget. Details in
+loops in the same process — sync and async calls can share a budget. It does
+not coordinate separate processes, pods, or machines. Details in
 [Rate Limiting](../api-reference/rate-limiting.md).
 
 ## Checkpoint / Resume
@@ -184,11 +185,18 @@ load from disk, failed and unseen items execute:
 
 ```python
 result = parallel_map(embed, chunks, checkpoint="embeddings.ckpt")
-# crashed at item 40,000? rerun the same line — only the remainder runs
+# crashed after 40,000 durable rows? rerun skips those checkpoint rows
 ```
 
 Safety guards, stated honestly:
 
+- A remote call can succeed before its local SQLite receipt commits. Hard
+  failure at that boundary may replay the call; checkpointing is not an
+  exactly-once protocol for remote side effects. Use provider idempotency
+  when replay is unsafe.
+- The file survives only as long as its storage. A checkpoint on an ephemeral
+  pod or destroyed VM cannot support resume; use a durable mounted path for
+  that failure model.
 - The file is bound to the mapped function's identity: name, code digest,
   and visible captured config (default values, closure values,
   `functools.partial` arguments). An edited function or a changed
@@ -449,7 +457,7 @@ Finished items keep their real results; never-run items are marked
 
 The overnight-job combo is `max_errors` + `checkpoint`: the job aborts
 cheaply when the API dies, successes are already persisted, and the
-morning rerun resumes exactly where it stopped:
+morning rerun skips those checkpoint rows:
 
 ```python
 result = parallel_map(fetch, users, workers=10,

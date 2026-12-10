@@ -15,7 +15,8 @@ twice, and a dead API at 2 a.m. must not burn the quota retrying forever.
 import openai
 from pyarallel import parallel_map, Limiter, RateLimit, Retry
 
-client = openai.OpenAI()
+# Let pyarallel own retries so backoff can coordinate with the shared limiter.
+client = openai.OpenAI(max_retries=0)
 
 def classify(ticket):
     response = client.chat.completions.create(
@@ -27,7 +28,7 @@ def classify(ticket):
     )
     return response.choices[0].message.content
 
-# One Limiter per API key — every job that spends this quota shares it.
+# One Limiter per API key in this process — all local jobs share it.
 limiter = Limiter(RateLimit(450, "minute", burst=10))
 
 result = parallel_map(
@@ -40,7 +41,7 @@ result = parallel_map(
         on=(openai.RateLimitError, openai.APIConnectionError, openai.InternalServerError),
         statuses={429, 500, 502, 503, 504},
     ),
-    checkpoint="classify.ckpt",         # paid-for answers survive a crash
+    checkpoint="classify.ckpt",         # committed answers survive a crash
     max_errors=20,                      # dead API → abort near 20 failures, not at 20,000
 )
 
@@ -60,9 +61,10 @@ Why each policy is there:
   the 5xx codes `openai.InternalServerError` represents;
   `APIConnectionError` carries no status, so the type filter alone
   decides for it. (Verified against the real `openai` exception types.)
-- **`checkpoint=`** — LLM calls cost real money. Completed answers are
-  persisted as they finish; a crash at item 8,000 of 10,000 resumes
-  with 2,000 calls, not 10,000. Inputs that evolve between runs? Key
+- **`checkpoint=`** — LLM calls cost real money. Committed answers are
+  skipped on rerun; calls accepted at the remote-success/local-commit
+  boundary may replay after a hard kill. If 8,000 rows are durably stored,
+  the rerun starts with the other 2,000. Inputs that evolve between runs? Key
   rows by identity with `checkpoint_key=lambda t: t.id`. Prompt or
   model changes are invisible to code inspection — declare them:
   `checkpoint_version=("classify-v3", MODEL)` fails closed on change

@@ -39,9 +39,9 @@ silently does the wrong thing.
   resume, and a migration kill-switch.
 - [**Bulk Docker Registry Cleanup**](docker-registry-cleanup.md) —
   delete thousands of image tags without a 429 storm; resumable.
-- [**Bulk Secrets Rotation**](secrets-rotation.md) — rotate thousands of
-  credentials with identity-keyed resume so a crash never rotates the
-  same secret twice.
+- [**Bulk Secrets Rotation**](secrets-rotation.md) — coordinate thousands
+  of rotations when the remote operation supports idempotency; understand
+  why a local checkpoint alone cannot promise exactly-once mutation.
 - [**Keep Logs from Parallel Tasks Readable**](readable-parallel-logs.md) —
   buffer per-item logs in the task and print whole blocks from `on_result=` on
   the driver thread without locks or global stream hijacking.

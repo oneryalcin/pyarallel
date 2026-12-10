@@ -94,16 +94,16 @@ results = parallel_map(call_api, ids, workers=4,
                        rate_limit=RateLimit(90, "minute"))
 ```
 
-### One Limiter per API Key
+### One Limiter per API Key and Process
 
 A `RateLimit` passed directly creates a fresh private limiter each call —
 two concurrent maps would each assume they own the full quota. Whenever two
-calls spend the same budget, share a `Limiter`:
+calls in the same process spend the same budget, share a `Limiter`:
 
 ```python
 from pyarallel import Limiter, RateLimit
 
-OPENAI_LIMITER = Limiter(RateLimit(450, "minute"))  # one per API key
+OPENAI_LIMITER = Limiter(RateLimit(450, "minute"))  # key budget, this process
 
 # every job against this key, sync or async, passes the same instance
 parallel_map(embed, texts, rate_limit=OPENAI_LIMITER)
@@ -207,13 +207,17 @@ Rules of thumb:
   caught automatically and fails closed.
 - Checkpointing requires picklable items and results; an unpicklable
   result stops the run with `CheckpointError` rather than pretending.
+- Put the checkpoint on storage that survives the failure you care about.
+  A local file cannot survive an ephemeral pod or destroyed VM.
+- A remote success can precede its local checkpoint commit. Use a provider
+  idempotency key when replaying that boundary would be unsafe.
 
 ## Overnight Jobs: Pair max_errors with checkpoint
 
 The unattended-job failure mode is a dead API at 2 a.m.: without a
 guard, the job burns its whole quota failing. `max_errors` caps the
-cost, `checkpoint` preserves the successes, and the morning rerun
-resumes exactly where it stopped:
+cost, `checkpoint` preserves durable successes, and the morning rerun
+skips those checkpoint rows:
 
 ```python
 result = parallel_map(fetch, users, workers=10,
@@ -257,7 +261,7 @@ The full playbook — retries without sleeping, manufacturing every
 
 1. **Match workers to workload** — too many workers waste resources on context switching
 2. **Use rate limiting for external APIs** — protects you and the service
-3. **Share one `Limiter` per API key** — separate specs per call each assume the full quota
+3. **Share one `Limiter` per API key within a process** — separate specs per call each assume the full quota
 4. **Prefer threads for I/O** — processes have serialization overhead
 5. **Check `result.ok` before iterating** — avoids surprise `ExceptionGroup` raises
 6. **Use `on_progress` for long jobs** — for unsized iterables `total`

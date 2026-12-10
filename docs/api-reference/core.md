@@ -40,7 +40,7 @@ results = parallel_map(
 | `items` | `Iterable` | required | Any iterable (list, generator, range, set, ...) |
 | `workers` | `int \| None` | `None` | Number of parallel workers. `None` lets the executor choose |
 | `executor` | `"thread" \| "process" \| "interpreter"` | `"thread"` | Thread pool, process pool, or (Python 3.14+) sub-interpreter pool. Interpreter follows the process rules — importable module-level functions, no shared limiter, no contextvars — and C extensions without subinterpreter support (numpy among them) fail with `ImportError` inside workers |
-| `rate_limit` | `Limiter \| RateLimit \| float \| None` | `None` | Rate limiting (float = ops/second). Pass a shared `Limiter` to draw from one budget across calls |
+| `rate_limit` | `Limiter \| RateLimit \| float \| None` | `None` | Rate limiting (float = ops/second). Pass a shared `Limiter` to draw from one budget across calls in the same process |
 | `timeout` | `float \| None` | `None` | Total wall-clock timeout in seconds. Sets `result.timed_out` on expiry; the source is never drained after a stop |
 | `on_progress` | `Callable[[int, int], None] \| None` | `None` | Progress callback `(completed, total)`. For unsized iterables, `total` is items seen so far |
 | `on_result` | `Callable[[ItemResult[R]], None] \| None` | `None` | Live per-item callback on the driver thread, in completion order. Receives successes and failures with retry metadata; checkpoint hits have `attempts=0`. Exceptions propagate like `on_progress`. Use `async_parallel_iter` for awaited callback work |
@@ -235,7 +235,7 @@ unrun = [i for i, e in result.failures() if isinstance(e, Aborted)]
 
 Composes with `timeout=` (whichever fires first wins, each marking its
 own failure type) and with `checkpoint=` — completed successes are
-already persisted, so the aborted job resumes exactly where it stopped.
+already persisted, so the rerun skips those checkpoint rows.
 Streaming APIs take `max_errors` too: the stream simply ends after the
 Nth failure is yielded, with no placeholder items. In `ordered=True`
 mode the ending failure is still delivered in input order — admission

@@ -13,7 +13,7 @@ Every production pattern, wired together the recommended way:
   - ``Retry.for_http`` — 429/503 + both ``Retry-After`` dialects handled
   - a shared ``Limiter`` so the whole pool obeys one budget
   - ``checkpoint=`` + stable ``checkpoint_key=`` + ``checkpoint_version=``
-    so a rerun resumes instead of re-spending
+    so a rerun skips every durably completed item
   - ``max_errors=`` so a dead API costs tens of calls, not thousands
   - SIGTERM/SIGINT → ``StopToken`` for graceful shutdown (Kubernetes
     sends SIGTERM before it kills your pod)
@@ -22,7 +22,7 @@ Every production pattern, wired together the recommended way:
 The script asserts its own claims and exits non-zero if any fail.
 Press Ctrl-C mid-run to watch the graceful path for real: in-flight
 items finish, completed work is committed, the exit code is 128+signal
-— and rerunning the same command resumes instead of re-spending.
+— and rerunning the same command skips every checkpointed completion.
 Port 8974 in use? Set ``DEMO_PORT`` to any free port.
 """
 
@@ -258,8 +258,8 @@ def main() -> None:
         server.shutdown()
         server.server_close()
 
-    # The server's receipt: on a resumed run this is exactly the items
-    # the checkpoint did NOT already have — paid-for calls not repeated.
+    # After this example's cooperative stop has drained running work,
+    # these are exactly the items the checkpoint did not already have.
     print(f"  server served {api.ok} OK calls this run")
 
     if result.status is not RunStatus.COMPLETED:

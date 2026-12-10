@@ -167,6 +167,9 @@ def _fake_openai_module() -> Any:
     class OpenAI:
         chat = _Chat()
 
+        def __init__(self, **kwargs: Any) -> None:
+            pass
+
     mod.OpenAI = OpenAI
     return mod
 
