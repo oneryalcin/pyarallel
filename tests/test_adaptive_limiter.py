@@ -37,64 +37,94 @@ class TestAdaptiveLimiterUnit:
     def test_fixed_limiter_ignores_feedback_by_default(self) -> None:
         limiter = Limiter(RateLimit(100, "second"))
         assert limiter.rate == pytest.approx(100.0)
-        limiter.on_throttle()
+        limiter._on_throttle()
         assert limiter.rate == pytest.approx(100.0)
-        limiter.on_success()
+        limiter._on_success()
         assert limiter.rate == pytest.approx(100.0)
 
-    def test_multiplicative_decrease_and_floor(self) -> None:
+    def test_multiplicative_decrease_doubles_pacing_delay_and_clamps_floor(
+        self,
+    ) -> None:
         clock = _FakeClock()
-        limiter = Limiter._with_clock(RateLimit(100, "second"), clock, adaptive=True)
-        assert limiter.rate == pytest.approx(100.0)
+        limiter = Limiter._with_clock(
+            RateLimit(100, "second", burst=1), clock, adaptive=True
+        )
+        assert limiter._try_acquire() == 0.0
+        assert limiter._probe() == pytest.approx(0.01)  # 1/100s
 
-        limiter.on_throttle(sent_at=clock())
+        limiter._on_throttle(sent_at=clock())
         assert limiter.rate == pytest.approx(50.0)
+        # Actual pacing cost doubled: 1/50s = 0.02s
+        assert limiter._probe() == pytest.approx(0.02)
 
         clock.advance(1.0)
-        limiter.on_throttle(sent_at=clock())
+        limiter._on_throttle(sent_at=clock())
         assert limiter.rate == pytest.approx(25.0)
 
-        # Repeated cuts clamp at 2% of ceiling (never 0).
         for _ in range(20):
             clock.advance(1.0)
-            limiter.on_throttle(sent_at=clock())
+            limiter._on_throttle(sent_at=clock())
         assert limiter.rate == pytest.approx(2.0)
 
-    def test_debounces_concurrent_throttles_from_same_overload_window(self) -> None:
+    def test_debounces_same_tick_and_pre_cut_concurrent_throttles(self) -> None:
         clock = _FakeClock(start=10.0)
         limiter = Limiter._with_clock(RateLimit(100, "second"), clock, adaptive=True)
-        sent_batch = clock()  # 10 requests all sent at t=10.0
-
-        clock.advance(0.2)  # first 429 arrives at t=10.2 -> cuts 100 -> 50
-        limiter.on_throttle(sent_at=sent_batch)
+        # Same-tick concurrent throttles (sent_at == now): at most one cut.
+        limiter._on_throttle(sent_at=10.0)
+        limiter._on_throttle(sent_at=10.0)
         assert limiter.rate == pytest.approx(50.0)
 
-        # 9 more 429s from the same pre-cut batch arrive later -> ignored!
-        for _ in range(9):
-            clock.advance(0.05)
-            limiter.on_throttle(sent_at=sent_batch)
+        # Pre-cut batch arriving later: still ignored.
+        clock.advance(0.1)
+        limiter._on_throttle(sent_at=9.9)
         assert limiter.rate == pytest.approx(50.0)
 
-        # A fresh request sent AFTER the cut (t=10.7 >= 10.2) cuts again -> 25
+        # Fresh request sent strictly after last_cut (10.1 > 10.0) cuts again.
         fresh_sent = clock()
         clock.advance(0.1)
-        limiter.on_throttle(sent_at=fresh_sent)
+        limiter._on_throttle(sent_at=fresh_sent)
         assert limiter.rate == pytest.approx(25.0)
+
+    def test_low_rate_and_floored_limiter_ramps_smoothly(self) -> None:
+        """Regression: 1 success at low rate / floor must not jump to ceiling."""
+        clock = _FakeClock()
+        for spec in (RateLimit(1, "second"), RateLimit(10, "minute")):
+            limiter = Limiter._with_clock(spec, clock, adaptive=True)
+            ceiling = spec.per_second
+            for _ in range(10):
+                clock.advance(1.0)
+                limiter._on_throttle(sent_at=clock())
+            before = limiter.rate
+            limiter._on_success()
+            assert limiter.rate - before <= ceiling * 0.05 + 1e-12
+            assert limiter.rate < ceiling
 
     def test_additive_increase_recovers_to_ceiling_and_never_exceeds(self) -> None:
         clock = _FakeClock()
         limiter = Limiter._with_clock(RateLimit(100, "second"), clock, adaptive=True)
-        limiter.on_throttle(sent_at=clock())
+        limiter._on_throttle(sent_at=clock())
         assert limiter.rate == pytest.approx(50.0)
 
         prev = limiter.rate
         for _ in range(5000):
             clock.advance(0.02)
-            limiter.on_success()
+            limiter._on_success()
             assert limiter.rate >= prev
             assert limiter.rate <= 100.0 + 1e-9
             prev = limiter.rate
         assert limiter.rate == pytest.approx(100.0)
+
+    def test_throttle_before_pause_accrues_at_post_cut_rate(self) -> None:
+        clock = _FakeClock(start=10.0)
+        limiter = Limiter._with_clock(
+            RateLimit(10, "second", burst=1), clock, adaptive=True
+        )
+        assert limiter._try_acquire() == 0.0  # tokens = 0
+        limiter._on_throttle(sent_at=clock())  # rate: 10 -> 5
+        limiter.pause(0.1)  # 0.1s * 5/s = 0.5 tokens at deadline
+        clock.advance(0.1)
+        # Still needs 0.5 tokens at 5/s = 0.1s more
+        assert limiter._probe() == pytest.approx(0.1)
 
 
 class TestAdaptiveIntegration:
@@ -119,24 +149,26 @@ class TestAdaptiveIntegration:
             work, range(20), sequential=True, rate_limit=limiter, retry=retry
         )
         assert res.ok
-        # Cut to 500 on item 0's 429, then climbed slightly on 20 successes
         assert 500.0 < limiter.rate < 600.0
 
-    def test_connection_error_does_not_cut_adaptive_rate(self) -> None:
+    def test_connection_error_and_http_500_do_not_cut_adaptive_rate(self) -> None:
         limiter = Limiter(RateLimit(1000, "second", burst=10), adaptive=True)
         retry = Retry.for_http(
             on=(_HttpError, ConnectionError),
+            statuses={429, 500},
             attempts=3,
             backoff=0,
             jitter=False,
         )
-        failed_once = False
+        seen: set[int] = set()
 
         def work(x: int) -> int:
-            nonlocal failed_once
-            if x == 0 and not failed_once:
-                failed_once = True
-                raise ConnectionError("network blip")
+            if x not in seen:
+                seen.add(x)
+                if x == 0:
+                    raise ConnectionError("network blip")
+                if x == 1:
+                    raise _HttpError(500)
             return x
 
         res = parallel_map(
@@ -144,6 +176,38 @@ class TestAdaptiveIntegration:
         )
         assert res.ok
         assert limiter.rate == pytest.approx(1000.0)
+
+    def test_zero_server_wait_does_not_cut_rate(self) -> None:
+        limiter = Limiter(RateLimit(1000, "second", burst=10), adaptive=True)
+        retry = Retry(
+            attempts=2,
+            backoff=0,
+            jitter=False,
+            wait_from=lambda _e: 0.0,
+        )
+        first = True
+
+        def work(x: int) -> int:
+            nonlocal first
+            if first:
+                first = False
+                raise RuntimeError("transient")
+            return x
+
+        res = parallel_map(work, [1], sequential=True, rate_limit=limiter, retry=retry)
+        assert res.ok
+        assert limiter.rate == pytest.approx(1000.0)
+
+    def test_single_attempt_throttle_still_cuts_rate(self) -> None:
+        limiter = Limiter(RateLimit(1000, "second", burst=10), adaptive=True)
+        retry = Retry.for_http(on=(_HttpError,), attempts=1, backoff=0, jitter=False)
+
+        def work(x: int) -> int:
+            raise _HttpError(429)
+
+        res = parallel_map(work, [1], sequential=True, rate_limit=limiter, retry=retry)
+        assert not res.ok
+        assert limiter.rate == pytest.approx(500.0)
 
     async def test_async_429_without_retry_after_cuts_rate(self) -> None:
         limiter = Limiter(RateLimit(1000, "second", burst=10), adaptive=True)

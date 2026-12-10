@@ -93,10 +93,11 @@ API key, a mid-run tier change, or an API that throttles without `Retry-After`),
 opt into adaptive pacing with `adaptive=True`:
 
 ```python
+import httpx
 from pyarallel import Limiter, RateLimit, Retry, parallel_map
 
 limiter = Limiter(RateLimit(100, "second"), adaptive=True)
-retry = Retry.for_http(on=(TimeoutError, ConnectionError))
+retry = Retry.for_http(on=(httpx.HTTPStatusError, httpx.TransportError))
 
 result = parallel_map(call_api, items, rate_limit=limiter, retry=retry)
 print(f"settled at {limiter.rate:.1f} req/s")
@@ -104,10 +105,13 @@ print(f"settled at {limiter.rate:.1f} req/s")
 
 With `adaptive=True`, the configured `RateLimit` is the **ceiling**:
 
-- On any throttle signal (`Retry.for_http` 429/503 statuses, `Retry.wait_from`
-  waits, or a custom `Retry(throttle_if=...)`), the limiter halves its rate
-  (at most once per overload window, down to 2% of the ceiling) alongside any
-  `Retry-After` pause.
-- Connection errors retried by `Retry.for_http` (no HTTP status) do **not**
-  cut the rate.
+- On any throttle signal (`Retry.for_http` 429/503 statuses, positive
+  `Retry.wait_from` waits, or a custom `Retry(throttle_if=...)`), the limiter
+  halves its rate (at most once per overload window, down to 2% of the ceiling)
+  alongside any `Retry-After` pause.
+- Connection errors (no HTTP status) and non-throttle retry statuses (e.g.
+  `500`/`502` when added to `statuses=`) are retried without cutting the rate.
 - On each successful call, the rate climbs additively back toward the ceiling.
+- Like `Limiter.pause()`, adaptive rate feedback applies to in-process engines
+  (`executor="thread"`, `sequential=True`, and async); `executor="process"` and
+  `"interpreter"` workers do not share the parent `Limiter`.

@@ -17,8 +17,6 @@ ItemResult (class)(index: 'int', value: 'R | None | object' = <sentinel>, error:
   ItemResult.ok (property)
   ItemResult.value (attribute)
 Limiter (class)(rate_limit: 'RateLimit', *, adaptive: 'bool' = False) -> 'None'
-  Limiter.on_success(self) -> 'None'
-  Limiter.on_throttle(self, sent_at: 'float | None' = None) -> 'None'
   Limiter.pause(self, seconds: 'float') -> 'None'
   Limiter.rate (property)
   Limiter.wait(self, timeout: 'float | None' = None) -> 'bool'

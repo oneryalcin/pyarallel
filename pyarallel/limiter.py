@@ -28,6 +28,9 @@ _MIN_WAIT = 1e-6
 _AIMD_DECREASE = 0.5
 _AIMD_FLOOR_FRAC = 0.02
 _AIMD_RECOVER_SECONDS = 30.0
+# Cap single-success jump at 5% of ceiling so low-rate / floored limiters
+# ramp smoothly instead of jumping straight back to ceiling in one call.
+_AIMD_MAX_STEP_FRAC = 0.05
 
 
 class Limiter:
@@ -76,7 +79,7 @@ class Limiter:
     def __init__(self, rate_limit: RateLimit, *, adaptive: bool = False) -> None:
         self._rate = rate_limit.per_second
         self._ceiling = self._rate
-        self._floor = self._ceiling * _AIMD_FLOOR_FRAC
+        self._floor = max(self._ceiling * _AIMD_FLOOR_FRAC, 1e-12)
         self._adaptive = adaptive
         self._ai_per_s = self._ceiling * (1.0 - _AIMD_DECREASE) / _AIMD_RECOVER_SECONDS
         self._last_cut = -math.inf
@@ -93,31 +96,29 @@ class Limiter:
         with self._lock:
             return self._rate
 
-    def _set_rate_locked(self, new_rate: float) -> None:
-        now = self._clock()
+    def _set_rate_locked(self, new_rate: float, now: float) -> None:
         elapsed = max(0.0, now - self._updated)
         self._tokens = min(self._capacity, self._tokens + elapsed * self._rate)
         self._updated = max(self._updated, now)
         self._rate = min(self._ceiling, max(self._floor, new_rate))
 
-    def on_throttle(self, sent_at: float | None = None) -> None:
+    def _on_throttle(self, sent_at: float | None = None) -> None:
         """Record an upstream throttle signal (multiplicative decrease when adaptive).
 
-        When *sent_at* (a monotonic timestamp taken before the request was sent)
-        predates the last rate cut, the signal is ignored so N concurrent
-        in-flight 429s from one overload event produce at most one halving.
-        No-op when ``adaptive=False``.
+        When *sent_at* (from ``self._clock()``) is at or before the last rate
+        cut, the signal is ignored so concurrent in-flight 429s from one
+        overload event produce at most one halving. No-op when ``adaptive=False``.
         """
         if not self._adaptive:
             return
         with self._lock:
             now = self._clock()
-            if sent_at is not None and sent_at < self._last_cut:
+            if sent_at is not None and sent_at <= self._last_cut:
                 return
             self._last_cut = now
-            self._set_rate_locked(self._rate * _AIMD_DECREASE)
+            self._set_rate_locked(self._rate * _AIMD_DECREASE, now)
 
-    def on_success(self) -> None:
+    def _on_success(self) -> None:
         """Record a successful call (additive increase toward ceiling when adaptive).
 
         No-op when ``adaptive=False``.
@@ -127,7 +128,9 @@ class Limiter:
         with self._lock:
             if self._rate >= self._ceiling:
                 return
-            self._set_rate_locked(self._rate + self._ai_per_s / self._rate)
+            now = self._clock()
+            step = min(self._ai_per_s / self._rate, self._ceiling * _AIMD_MAX_STEP_FRAC)
+            self._set_rate_locked(self._rate + step, now)
 
     def _try_acquire(self) -> float:
         """Take one token if available now.

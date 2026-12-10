@@ -287,7 +287,9 @@ class Retry:
             on=on,
             retry_if=_HttpRetryIf(frozenset(statuses), extract),
             wait_from=_HttpWaitFrom(extract),
-            throttle_if=_HttpThrottleIf(frozenset(statuses), extract),
+            throttle_if=_HttpThrottleIf(
+                frozenset(statuses) & frozenset({429, 503}), extract
+            ),
         )
 
     def _delay(self, attempt: int) -> float:
