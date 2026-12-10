@@ -8,6 +8,11 @@
   within `within` seconds, bypasses `Retry` for refusals, skips remaining items
   for that key as `Skipped(reason, key=...)` without tripping `max_errors`, and
   supports half-open probing after `cooldown`.
+- New: pluggable `LimiterBackend` protocol and zero-dependency
+  `SqliteLimiterBackend` (single-row GCRA under `BEGIN IMMEDIATE` using
+  SQLite's `unixepoch('subsec')` clock, `0o600` file permissions, fail-closed)
+  for sharing one `Limiter` quota and `Retry-After` pauses across processes
+  (`Limiter(..., backend=..., key=...)`) (#60).
 - New: opt-in bounded `drain=` on `parallel_map`, `parallel_starmap`,
   `async_parallel_map`, `async_parallel_starmap`, and `@parallel` /
   `@async_parallel` (#55). When a run stops (`StopToken`, `max_errors`, or

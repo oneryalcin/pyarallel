@@ -19,11 +19,14 @@ ItemResult (class)(index: 'int', value: 'R | None | object' = <sentinel>, error:
 KeyedBreaker (class)(*, key: 'Callable[[Any], KeyType]', trip_on: 'Callable[[Exception], bool]', threshold: 'int' = 2, within: 'float' = 600.0, cooldown: 'float | None' = 3600.0, max_keys: 'int' = 10000) -> 'None'
   KeyedBreaker.is_open(self, key: 'KeyType') -> 'bool'
   KeyedBreaker.reset(self, key: 'KeyType | None' = None) -> 'None'
-Limiter (class)(rate_limit: 'RateLimit', *, adaptive: 'bool' = False) -> 'None'
+Limiter (class)(rate_limit: 'RateLimit', *, adaptive: 'bool' = False, backend: 'LimiterBackend | None' = None, key: 'str' = 'default') -> 'None'
   Limiter.pause(self, seconds: 'float') -> 'None'
   Limiter.rate (property)
   Limiter.wait(self, timeout: 'float | None' = None) -> 'bool'
   Limiter.wait_async(self) -> 'None'
+LimiterBackend (class)(*args, **kwargs)
+  LimiterBackend.acquire(self, key: 'str', rate: 'RateLimit') -> 'float'
+  LimiterBackend.pause(self, key: 'str', seconds: 'float') -> 'None'
 ParallelResult (class)(entries: 'list[Any]', *, status: 'RunStatus' = <RunStatus.COMPLETED: 'completed'>, meta: 'list[tuple[int, float]] | None' = None, keys: 'list[str | int | bytes | None] | None' = None) -> 'None'
   ParallelResult.aborted (property)
   ParallelResult.complete (property)
@@ -54,6 +57,10 @@ Retry (class)(attempts: 'int' = 3, backoff: 'float' = 1.0, max_delay: 'float' = 
   Retry.wait_from (attribute)
 RunStatus (enum): COMPLETED, TIMED_OUT, ABORTED, CANCELLED
 Skipped (exception, bases: RuntimeError)
+SqliteLimiterBackend (class)(path: 'str | Path', *, busy_timeout: 'float' = 10.0) -> 'None'
+  SqliteLimiterBackend.acquire(self, key: 'str', rate: 'RateLimit') -> 'float'
+  SqliteLimiterBackend.close(self) -> 'None'
+  SqliteLimiterBackend.pause(self, key: 'str', seconds: 'float') -> 'None'
 StopToken (class)() -> 'None'
   StopToken.stop(self) -> 'None'
   StopToken.stopped (property)
