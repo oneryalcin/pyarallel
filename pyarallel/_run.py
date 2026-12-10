@@ -83,6 +83,16 @@ def _validate_max_errors(max_errors: int | None) -> None:
         raise ValueError(f"max_errors must be >= 1, got {max_errors}")
 
 
+def _validate_max_deferrals(max_deferrals: int) -> None:
+    """Shared max_deferrals validation for sync and async entry points."""
+    if (
+        isinstance(max_deferrals, bool)
+        or not isinstance(max_deferrals, int)
+        or max_deferrals < 0
+    ):
+        raise ValueError(f"max_deferrals must be an int >= 0, got {max_deferrals!r}")
+
+
 def _validate_stop_on(stop_on: StopOn | None) -> None:
     """Validate ``stop_on=`` (tuple of Exception subclasses or predicate)."""
     if stop_on is None:

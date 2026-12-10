@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import enum
 import inspect
+import math
 from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any, overload
@@ -90,6 +91,66 @@ class Skipped(RuntimeError):
         self.key = key
 
 
+class Defer(Exception):
+    """Control signal raised by a task to re-admit the item after *until*.
+
+    Raising ``Defer(until=..., reason=...)`` puts the item back into the
+    engine's waiting set without spending a retry attempt or blocking a
+    worker slot — other items continue running until ``clock.now() >= until``.
+    ``Retry`` never catches ``Defer``.
+
+    Args:
+        until: Monotonic timestamp (on the run's clock) when the item becomes
+            eligible again.
+        reason: Optional human-readable reason carried into ``Deferred`` /
+            ``Starved`` if the item does not finish.
+    """
+
+    def __init__(self, *, until: float, reason: str = "") -> None:
+        if (
+            isinstance(until, bool)
+            or not isinstance(until, (int, float))
+            or not math.isfinite(until)
+        ):
+            raise ValueError(f"Defer until must be a finite float, got {until!r}")
+        super().__init__(reason or f"deferred until {until}")
+        self.until = float(until)
+        self.reason = reason
+
+
+class Deferred(RuntimeError):
+    """An item was still deferred when the run ended (timeout, stop, or abort).
+
+    Inspect with ``result.deferred()`` to persist and reschedule deferred
+    items separately from failed items; checkpoints never mark deferred
+    items as done.
+    """
+
+    def __init__(self, until: float, reason: str = "") -> None:
+        msg = (
+            f"deferred until {until} ({reason})"
+            if reason
+            else f"deferred until {until}"
+        )
+        super().__init__(msg)
+        self.until = float(until)
+        self.reason = reason
+
+
+class Starved(RuntimeError):
+    """An item exceeded ``max_deferrals`` without completing."""
+
+    def __init__(self, deferrals: int, reason: str = "") -> None:
+        msg = (
+            f"starved after {deferrals} deferrals ({reason})"
+            if reason
+            else f"starved after {deferrals} deferrals"
+        )
+        super().__init__(msg)
+        self.deferrals = deferrals
+        self.reason = reason
+
+
 class _Failure:
     """Sentinel wrapping a failed task result."""
 
@@ -115,6 +176,8 @@ class _Outcome:
     refused: bool = False
     fatal: bool = False
     stopped: bool = False
+    deferred_until: float | None = None
+    deferred_reason: str = ""
 
 
 def _item_result(
@@ -382,6 +445,14 @@ class ParallelResult[R]:
             (i, f.exception)
             for i, f in enumerate(self._entries)
             if isinstance(f, _Failure)
+        ]
+
+    def deferred(self) -> list[tuple[int, Deferred]]:
+        """``(index, Deferred)`` for each item still deferred when the run ended."""
+        return [
+            (i, f.exception)
+            for i, f in enumerate(self._entries)
+            if isinstance(f, _Failure) and isinstance(f.exception, Deferred)
         ]
 
     def item_results(self) -> list[ItemResult[R]]:

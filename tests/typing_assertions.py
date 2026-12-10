@@ -10,15 +10,20 @@ from pathlib import Path
 from typing import assert_type
 
 from pyarallel import (
+    Bulkhead,
     CheckpointInfo,
     Clock,
+    Defer,
+    Deferred,
     ItemResult,
     KeyedBreaker,
+    KeyedLimiter,
     Limiter,
     ParallelResult,
     RateLimit,
     Retry,
     RunContext,
+    Starved,
     async_parallel,
     async_parallel_iter,
     async_parallel_map,
@@ -35,20 +40,26 @@ from pyarallel.testing import FakeClock
 def check_clock_protocol() -> None:
     clock: Clock = FakeClock()
     _lim = Limiter(RateLimit(10), clock=clock)
+    _klim = KeyedLimiter(key=str, rate=RateLimit(10), max_in_flight=1, clock=clock)
+    _bh: KeyedLimiter = Bulkhead(4)
     _ret = Retry(attempts=2, clock=clock)
     _brk = KeyedBreaker(key=str, trip_on=lambda _e: True, clock=clock)
+    _def = Defer(until=1.0, reason="wait")
+    _starved = Starved(12, "wait")
     ctx = current_run()
     assert_type(ctx, RunContext | None)
     res = parallel_map(
         lambda x: x,
         [1],
-        rate_limit=_lim,
+        rate_limit=_klim,
         retry=_ret,
         clock=clock,
         stop_on=(ValueError,),
+        max_deferrals=12,
     )
     assert_type(res, ParallelResult[int])
     assert_type(res.stop_error, Exception | None)
+    assert_type(res.deferred(), list[tuple[int, Deferred]])
 
 
 def check_checkpoint_info() -> None:

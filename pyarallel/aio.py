@@ -14,7 +14,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import heapq
+import math
 import time
+from collections import OrderedDict, deque
 from collections.abc import (
     AsyncIterable,
     AsyncIterator,
@@ -33,6 +36,7 @@ from ._run import (
     _RunStop,
     _timeout_failure,
     _total_if_known,
+    _validate_max_deferrals,
     _validate_max_errors,
     _validate_stop_on,
     _validate_timeout,
@@ -41,16 +45,20 @@ from .breaker import KeyedBreaker, _format_breaker_reason
 from .checkpoint import _open_checkpoint
 from .clock import _SYSTEM_CLOCK, Clock
 from .context import _CURRENT_RUN, RunContext
-from .limiter import Limiter, _as_limiter
+from .limiter import KeyedLimiter, KeyType, Limiter, _as_limiter
 from .policies import RateLimit, Retry
 from .result import (
+    _MISSING,
     _PENDING,
     Aborted,
     Cancelled,
+    Defer,
+    Deferred,
     ItemResult,
     ParallelResult,
     RunStatus,
     Skipped,
+    Starved,
     _Failure,
     _item_result,
     _Outcome,
@@ -108,7 +116,7 @@ class AsyncMapOptions(TypedDict, total=False):
     default; an explicitly passed key — even ``None`` — overrides."""
 
     concurrency: int
-    rate_limit: Limiter | RateLimit | float | None
+    rate_limit: Limiter | KeyedLimiter | RateLimit | float | None
     timeout: float | None
     task_timeout: float | None
     on_progress: Callable[[int, int], None] | None
@@ -125,13 +133,14 @@ class AsyncMapOptions(TypedDict, total=False):
     drain: float | None
     breaker: KeyedBreaker | None
     clock: Clock | None
+    max_deferrals: int
 
 
 class AsyncStarmapOptions(TypedDict, total=False):
     """Per-call options of ``async_parallel_starmap`` (no checkpoint)."""
 
     concurrency: int
-    rate_limit: Limiter | RateLimit | float | None
+    rate_limit: Limiter | KeyedLimiter | RateLimit | float | None
     timeout: float | None
     task_timeout: float | None
     on_progress: Callable[[int, int], None] | None
@@ -143,13 +152,14 @@ class AsyncStarmapOptions(TypedDict, total=False):
     drain: float | None
     breaker: KeyedBreaker | None
     clock: Clock | None
+    max_deferrals: int
 
 
 class AsyncStreamOptions(TypedDict, total=False):
     """Per-call options of ``async_parallel_iter`` — ``.stream()``."""
 
     concurrency: int
-    rate_limit: Limiter | RateLimit | float | None
+    rate_limit: Limiter | KeyedLimiter | RateLimit | float | None
     task_timeout: float | None
     window_size: int | None
     retry: Retry | None
@@ -159,6 +169,7 @@ class AsyncStreamOptions(TypedDict, total=False):
     max_errors: int | None
     stop_on: StopOn | None
     clock: Clock | None
+    max_deferrals: int
 
 
 class _VirtualTimeout(Exception):
@@ -168,7 +179,7 @@ class _VirtualTimeout(Exception):
 def _validate_async_clock(
     clock: Clock | None,
     retry: Retry | None,
-    rate_limit: Limiter | RateLimit | float | None = None,
+    rate_limit: Limiter | KeyedLimiter | RateLimit | float | None = None,
     breaker: KeyedBreaker | None = None,
 ) -> None:
     if clock is not None and not isinstance(clock, Clock):
@@ -176,9 +187,18 @@ def _validate_async_clock(
             f"clock= must satisfy the Clock protocol, got {type(clock).__name__}"
         )
     if clock is not None:
-        if isinstance(rate_limit, Limiter) and rate_limit._clock is not clock:
+        is_clockless_keyed = (
+            isinstance(rate_limit, KeyedLimiter)
+            and rate_limit._default_rate is None
+            and not rate_limit._rate_overrides
+        )
+        if (
+            isinstance(rate_limit, (Limiter, KeyedLimiter))
+            and not is_clockless_keyed
+            and rate_limit._clock is not clock
+        ):
             raise ValueError(
-                "clock= does not match the Limiter's clock; pass the same "
+                "clock= does not match the limiter's clock; pass the same "
                 "Clock instance to both"
             )
         if retry is not None and retry.clock is not None and retry.clock is not clock:
@@ -214,6 +234,8 @@ async def _async_execute_outcome(
     halt: _RunStop | None = None,
     stop: StopToken | None = None,
     stop_event: asyncio.Event | None = None,
+    keyed_limiter: KeyedLimiter | None = None,
+    keyed_key: KeyType | None = None,
 ) -> _Outcome:
     """Run one async item to its final outcome, counting attempts and timing.
 
@@ -244,6 +266,11 @@ async def _async_execute_outcome(
     )
     now_fn = time.perf_counter if eff_clock is _SYSTEM_CLOCK else eff_clock.now
     start = now_fn()
+    retry_limiter = (
+        keyed_limiter._limiter_for_key(keyed_key)
+        if keyed_limiter is not None and keyed_key is not None
+        else limiter
+    )
     if stop is not None and stop.stopped:
         return _Outcome(
             None,
@@ -262,12 +289,12 @@ async def _async_execute_outcome(
                     now_fn() - start,
                     stopped=True,
                 )
-            if limiter is not None:
+            if retry_limiter is not None:
                 if deadline is not None and eff_clock is not _SYSTEM_CLOCK:
-                    if not await limiter._wait_async_deadline(deadline):
+                    if not await retry_limiter._wait_async_deadline(deadline):
                         raise _VirtualTimeout
                 elif stop_event is not None and eff_clock is _SYSTEM_CLOCK:
-                    wait_task = asyncio.create_task(limiter.wait_async())
+                    wait_task = asyncio.create_task(retry_limiter.wait_async())
                     stop_wait = asyncio.create_task(stop_event.wait())
                     try:
                         done, _ = await asyncio.wait(
@@ -292,7 +319,7 @@ async def _async_execute_outcome(
                                 with contextlib.suppress(asyncio.CancelledError):
                                     await t
                 else:
-                    await limiter.wait_async()
+                    await retry_limiter.wait_async()
                 if stop is not None and stop.stopped:
                     return _Outcome(
                         None,
@@ -306,12 +333,21 @@ async def _async_execute_outcome(
         made = attempt + 1
         sent_at: float | None = None
         try:
-            if limiter is not None:
-                sent_at = limiter._clock.now()
+            if retry_limiter is not None:
+                sent_at = retry_limiter._clock.now()
             if task_timeout is not None:
                 value = await asyncio.wait_for(fn(item), timeout=task_timeout)
             else:
                 value = await fn(item)
+        except Defer as defer_sig:
+            return _Outcome(
+                None,
+                None,
+                0,
+                now_fn() - start,
+                deferred_until=defer_sig.until,
+                deferred_reason=defer_sig.reason,
+            )
         except Exception as exc:
             last_exc = exc
             try:
@@ -326,19 +362,21 @@ async def _async_execute_outcome(
                 break
             if retry is None or not retry._should_retry(exc):
                 if (
-                    limiter is not None
+                    retry_limiter is not None
                     and retry is not None
                     and retry._is_throttle(exc)
                 ):
-                    limiter._on_throttle(sent_at)
+                    retry_limiter._on_throttle(sent_at)
                 break
             server_wait = retry._server_wait(exc)
-            if limiter is not None:
-                if (server_wait is not None and server_wait > 0) or retry._is_throttle(
-                    exc
-                ):
-                    limiter._on_throttle(sent_at)
-                if server_wait is not None:
+            if retry_limiter is not None and (
+                (server_wait is not None and server_wait > 0) or retry._is_throttle(exc)
+            ):
+                retry_limiter._on_throttle(sent_at)
+            if server_wait is not None:
+                if keyed_limiter is not None and keyed_key is not None:
+                    await keyed_limiter._pause_async(keyed_key, server_wait)
+                elif limiter is not None:
                     await limiter._pause_async(server_wait)
             if attempt < attempts - 1:
                 delay = (
@@ -388,8 +426,8 @@ async def _async_execute_outcome(
                     else:
                         await eff_clock.asleep(delay)
         else:
-            if limiter is not None:
-                limiter._on_success()
+            if retry_limiter is not None:
+                retry_limiter._on_success()
             return _Outcome(value, None, made, now_fn() - start)
     return _Outcome(
         None,
@@ -406,7 +444,7 @@ async def async_parallel_map[T, R](
     items: Iterable[T] | AsyncIterable[T],
     *,
     concurrency: int = 4,
-    rate_limit: Limiter | RateLimit | float | None = None,
+    rate_limit: Limiter | KeyedLimiter | RateLimit | float | None = None,
     timeout: float | None = None,
     task_timeout: float | None = None,
     on_progress: Callable[[int, int], None] | None = None,
@@ -423,6 +461,7 @@ async def async_parallel_map[T, R](
     drain: float | None = None,
     breaker: KeyedBreaker | None = None,
     clock: Clock | None = None,
+    max_deferrals: int = 12,
 ) -> ParallelResult[R]:
     """Execute an async *fn* over *items* concurrently.
 
@@ -502,6 +541,7 @@ async def async_parallel_map[T, R](
     _validate_timeout(task_timeout, "task_timeout")
     _validate_timeout(drain, "drain")
     _validate_max_errors(max_errors)
+    _validate_max_deferrals(max_deferrals)
     _validate_stop_on(stop_on)
     _validate_async_clock(clock, retry, rate_limit, breaker)
     if checkpoint_version is not None and checkpoint is None:
@@ -530,6 +570,7 @@ async def async_parallel_map[T, R](
         drain=drain,
         breaker=breaker,
         clock=clock,
+        max_deferrals=max_deferrals,
     )
 
 
@@ -538,7 +579,7 @@ async def _async_collected_map(
     items: Iterable[Any] | AsyncIterable[Any],
     *,
     concurrency: int,
-    rate_limit: Limiter | RateLimit | float | None,
+    rate_limit: Limiter | KeyedLimiter | RateLimit | float | None,
     timeout: float | None,
     task_timeout: float | None,
     on_progress: Callable[[int, int], None] | None,
@@ -555,6 +596,7 @@ async def _async_collected_map(
     drain: float | None = None,
     breaker: KeyedBreaker | None = None,
     clock: Clock | None = None,
+    max_deferrals: int = 12,
 ) -> ParallelResult[Any]:
     """The async collected-map engine: bounded admission through a window.
 
@@ -564,7 +606,12 @@ async def _async_collected_map(
     ``max_errors`` cheap (abort-trigger plus one window, not thousands
     of upfront task creations).
     """
-    eff_clock = clock if clock is not None else _SYSTEM_CLOCK
+    keyed = rate_limit if isinstance(rate_limit, KeyedLimiter) else None
+    eff_clock = (
+        clock
+        if clock is not None
+        else (keyed._clock if keyed is not None else _SYSTEM_CLOCK)
+    )
     window = window_size if window_size is not None else 2 * concurrency
     semaphore = asyncio.Semaphore(concurrency)
     limiter = _as_limiter(rate_limit, clock=clock)
@@ -579,6 +626,15 @@ async def _async_collected_map(
     in_flight: dict[asyncio.Task[_Outcome | None], int] = {}
     started: set[asyncio.Task[_Outcome | None]] = set()
     breaker_probe: dict[int, tuple[str | int | bytes, bool]] = {}
+    keyed_in_flight: dict[int, KeyType] = {}
+    key_queues: OrderedDict[KeyType, deque[tuple[int, Any]]] = OrderedDict()
+    buffered_count = 0
+    max_buffered = max(window * 64, 4096)
+    deferred_heap: list[tuple[float, int, Any, int, str]] = []
+    item_payloads: dict[int, Any] = {}
+    defer_counts: dict[int, int] = {}
+    next_wake: float | None = None
+    has_in_flight_blocked = False
     completions: asyncio.Queue[
         tuple[asyncio.Task[Any] | None, int, _Outcome | None, BaseException | None]
     ] = asyncio.Queue()
@@ -614,7 +670,7 @@ async def _async_collected_map(
     unregister: Callable[[], None] | None = run_stop._register(_wake_driver)
     stop_task: asyncio.Task[Any] | None = asyncio.create_task(stop_event.wait())
 
-    async def _run(item: Any, idx: int) -> _Outcome | None:
+    async def _run(item: Any, idx: int, kkey: KeyType | None = None) -> _Outcome | None:
         """Run one item and enqueue its completion before returning.
 
         ``asyncio.wait`` returns an unordered set. Enqueuing here, on the
@@ -662,6 +718,8 @@ async def _async_collected_map(
                         halt=halt,
                         stop=run_stop,
                         stop_event=stop_event,
+                        keyed_limiter=keyed,
+                        keyed_key=kkey,
                     )
                 except _VirtualTimeout:
                     halt.stop(RunStatus.TIMED_OUT)
@@ -711,6 +769,9 @@ async def _async_collected_map(
             return
         in_flight.pop(task, None)
         started.discard(task)
+        if keyed is not None and idx in keyed_in_flight:
+            keyed._release(keyed_in_flight.pop(idx))
+        orig_item = item_payloads.pop(idx, _MISSING)
         error: Exception | None
         if infrastructure_error is not None:
             # Mark an infrastructure exception retrieved; task failures from
@@ -739,6 +800,34 @@ async def _async_collected_map(
                 bkey_p, is_p = breaker_probe.pop(idx)
                 if is_p:
                     breaker._on_probe_aborted(bkey_p)
+            return
+        elif outcome.deferred_until is not None:
+            if breaker is not None and idx in breaker_probe:
+                bkey_p, is_p = breaker_probe.pop(idx)
+                if is_p:
+                    breaker._on_probe_aborted(bkey_p)
+            dcount = defer_counts.get(idx, 0) + 1
+            defer_counts[idx] = dcount
+            if dcount > max_deferrals:
+                meta[idx] = (0, outcome.duration)
+                results[idx] = _Failure(Starved(dcount, outcome.deferred_reason))
+                failures += 1
+                if max_errors is not None and failures >= max_errors:
+                    halt.stop(RunStatus.ABORTED)
+                completed += 1
+                _report_result(idx)
+                _report()
+                return
+            heapq.heappush(
+                deferred_heap,
+                (
+                    outcome.deferred_until,
+                    idx,
+                    orig_item,
+                    dcount,
+                    outcome.deferred_reason,
+                ),
+            )
             return
         else:
             error = outcome.error
@@ -795,38 +884,110 @@ async def _async_collected_map(
             _consume_completion(event)
             drained += 1
 
+    def _launch_async_item(idx: int, item: Any, kkey: KeyType | None) -> bool:
+        try:
+            if breaker is not None:
+                bkey = breaker._extract_key(item)
+                allowed, is_probe = breaker._admit(bkey)
+                if not allowed:
+                    if keyed is not None and kkey is not None:
+                        keyed._release(kkey)
+                    results[idx] = _Failure(
+                        Skipped(_format_breaker_reason(bkey), key=bkey)
+                    )
+                    completions.put_nowait((None, idx, None, None))
+                    _drain_completions()
+                    return False
+                breaker_probe[idx] = (bkey, is_probe)
+            item_payloads[idx] = item
+            if keyed is not None and kkey is not None:
+                keyed_in_flight[idx] = kkey
+            task = asyncio.create_task(_run(item, idx, kkey))
+            in_flight[task] = idx
+            return True
+        except BaseException:
+            if keyed is not None and kkey is not None:
+                keyed_in_flight.pop(idx, None)
+                keyed._release(kkey)
+            raise
+
     async def _submit_next() -> bool:
-        nonlocal completed, source_exhausted
-        while True:
-            if source_exhausted:
-                return False
-            # Cached checkpoint hits consume real time (lookup + key_fn)
-            # without ever reaching an await, so asyncio.timeout() cannot
-            # preempt them — the deadline must bind here too. (A genuinely
-            # async source pull IS preemptible: asyncio.timeout cancels
-            # it, so a stuck cursor cannot outlive the deadline — for
-            # cancellation-respecting sources; one that swallows the
-            # CancelledError and blocks is a hang, as everywhere in
-            # asyncio. The cancellation lands in the source and runs its
-            # finally — the documented exception to never-touching it.)
-            # Stop first: a user's cancel beats the clock.
+        nonlocal completed, source_exhausted, buffered_count, next_wake
+        nonlocal has_in_flight_blocked
+        next_wake = None
+        has_in_flight_blocked = False
+        if source_exhausted and not deferred_heap and not key_queues:
+            return False
+        if run_stop.stopped:
+            halt.stop(RunStatus.CANCELLED)
+            return False
+        if deadline is not None and eff_clock.now() >= deadline:
+            halt.stop(RunStatus.TIMED_OUT)
+            return False
+
+        # 1. Re-admit ready deferred items.
+        now = eff_clock.now()
+        while deferred_heap and deferred_heap[0][0] <= now:
+            _u, d_idx, d_item, _dc, _dr = heapq.heappop(deferred_heap)
+            if keyed is not None:
+                dk = keyed._extract_key(d_item)
+                if dk not in key_queues:
+                    adm, _del = await keyed._try_admit_async(dk)
+                    if adm:
+                        if _launch_async_item(d_idx, d_item, dk):
+                            return True
+                        if halt.stopped:
+                            return False
+                        continue
+                key_queues.setdefault(dk, deque()).append((d_idx, d_item))
+                buffered_count += 1
+            else:
+                if _launch_async_item(d_idx, d_item, None):
+                    return True
+                if halt.stopped:
+                    return False
+
+        # 2. Check queued keys ONCE per _submit_next call in per-key FIFO order.
+        earliest_delay = math.inf
+        if keyed is not None and key_queues:
+            for kkey in list(key_queues.keys()):
+                while kkey in key_queues:
+                    adm, delay = await keyed._try_admit_async(kkey)
+                    if adm:
+                        q = key_queues[kkey]
+                        q_idx, q_item = q.popleft()
+                        buffered_count -= 1
+                        if not q:
+                            del key_queues[kkey]
+                        else:
+                            key_queues.move_to_end(kkey)
+                        if _launch_async_item(q_idx, q_item, kkey):
+                            return True
+                        if halt.stopped:
+                            return False
+                        continue
+                    if math.isinf(delay):
+                        has_in_flight_blocked = True
+                    elif delay < earliest_delay:
+                        earliest_delay = delay
+                    break
+
+        # 3. Pull from source while we have lookahead room (no O(K*N) rescan).
+        while not source_exhausted and (keyed is None or buffered_count < max_buffered):
             if run_stop.stopped:
                 halt.stop(RunStatus.CANCELLED)
                 return False
             if deadline is not None and eff_clock.now() >= deadline:
                 halt.stop(RunStatus.TIMED_OUT)
                 return False
+
             if stop_task is None:
                 try:
                     item = await anext(source)
                 except StopAsyncIteration:
                     source_exhausted = True
-                    return False
+                    break
             else:
-                # Race the pull against the stop token (Codex adversarial:
-                # a wedged cursor made cancel latency = source latency).
-                # Cancelling the losing pull lands in the source and runs
-                # its finally — the documented closure-contract exception.
                 pull = asyncio.ensure_future(_pull_once(source))
                 race: set[asyncio.Task[Any]] = {pull, stop_task}
                 await asyncio.wait(race, return_when=asyncio.FIRST_COMPLETED)
@@ -836,10 +997,11 @@ async def _async_collected_map(
                         await pull
                     halt.stop(RunStatus.CANCELLED)
                     return False
-                item = pull.result()  # source errors propagate here
+                item = pull.result()
                 if item is _SOURCE_EXHAUSTED:
                     source_exhausted = True
-                    return False
+                    break
+
             idx = len(results)
             results.append(_PENDING)
             meta.append((0, 0.0))
@@ -858,9 +1020,7 @@ async def _async_collected_map(
                 _drain_completions()
                 if halt.stopped:
                     return False
-                continue  # cached — keep looking for work to admit
-            # Key evaluation and checkpoint lookup are admission work. A stop
-            # that lands during either must prevent the live task from starting.
+                continue
             if run_stop.stopped:
                 if halt.timed_out:
                     assert timeout is not None
@@ -884,60 +1044,97 @@ async def _async_collected_map(
                 results[idx] = _timeout_failure(timeout, idx)
                 halt.stop(RunStatus.TIMED_OUT)
                 return False
-            if breaker is not None:
-                bkey = breaker._extract_key(item)
-                allowed, is_probe = breaker._admit(bkey)
-                if not allowed:
-                    results[idx] = _Failure(
-                        Skipped(_format_breaker_reason(bkey), key=bkey)
-                    )
-                    completions.put_nowait((None, idx, None, None))
-                    _drain_completions()
-                    if halt.stopped:
-                        return False
-                    continue
-                breaker_probe[idx] = (bkey, is_probe)
-            task = asyncio.create_task(_run(item, idx))
-            in_flight[task] = idx
-            return True
+
+            if keyed is not None:
+                kkey = keyed._extract_key(item)
+                if kkey not in key_queues:
+                    adm, delay = await keyed._try_admit_async(kkey)
+                    if adm:
+                        if _launch_async_item(idx, item, kkey):
+                            return True
+                        if halt.stopped:
+                            return False
+                        continue
+                    if math.isinf(delay):
+                        has_in_flight_blocked = True
+                    elif delay < earliest_delay:
+                        earliest_delay = delay
+                key_queues.setdefault(kkey, deque()).append((idx, item))
+                buffered_count += 1
+                continue
+
+            if _launch_async_item(idx, item, None):
+                return True
+            if halt.stopped:
+                return False
+
+        cands: list[float] = []
+        if deferred_heap:
+            cands.append(deferred_heap[0][0])
+        if math.isfinite(earliest_delay):
+            cands.append(eff_clock.now() + earliest_delay)
+        next_wake = min(cands) if cands else None
+        return False
 
     async def _drive() -> None:
-        # Same lap as the sync driver (see core.py's DRIVER LOOP map):
-        # fill window → stop check → block → absorb → lap. Two laps are
-        # simpler here: the deadline gate lives in asyncio.timeout()
-        # around this whole call (plus the pre-check for timeout<=0),
-        # and there is no mid-fill sweep — task creation never blocks,
-        # limiter waits happen inside tasks. On abort those tasks are
-        # cancelled: queued ones never reach fn; one already past the
-        # semaphore may enter fn once and is cancelled at its next
-        # await — the documented abort-plus-one-window bound.
         while True:
             while not halt.stopped and len(in_flight) < window and await _submit_next():
                 pass
-            if halt.stopped or not in_flight:
+            if halt.stopped:
                 break
-            if stop_task is None:
-                _consume_completion(await completions.get())
-                _drain_completions()
-                if (
-                    deadline is not None
-                    and eff_clock.now() >= deadline
-                    and (in_flight or not source_exhausted)
-                ):
-                    halt.stop(RunStatus.TIMED_OUT)
+            if not in_flight:
+                if not deferred_heap and not key_queues:
                     break
+                if has_in_flight_blocked and keyed is not None:
+                    rem_budget = (
+                        max(0.0, deadline - eff_clock.now())
+                        if deadline is not None
+                        else None
+                    )
+                    if rem_budget is not None and rem_budget <= 0:
+                        halt.stop(RunStatus.TIMED_OUT)
+                        break
+                    await keyed._wait_for_release_async(rem_budget)
+                    continue
+                if next_wake is not None:
+                    if deadline is not None and next_wake > deadline:
+                        halt.stop(RunStatus.TIMED_OUT)
+                        break
+                    sleep_for = max(0.0, next_wake - eff_clock.now())
+                    if sleep_for > 0:
+                        if eff_clock is _SYSTEM_CLOCK:
+                            assert stop_task is not None
+                            wake_task = asyncio.create_task(asyncio.sleep(sleep_for))
+                            try:
+                                done, _ = await asyncio.wait(
+                                    {wake_task, stop_task},
+                                    return_when=asyncio.FIRST_COMPLETED,
+                                )
+                                if stop_task in done:
+                                    halt.stop(RunStatus.CANCELLED)
+                                    break
+                            finally:
+                                if not wake_task.done():
+                                    wake_task.cancel()
+                                    with contextlib.suppress(asyncio.CancelledError):
+                                        await wake_task
+                        else:
+                            await eff_clock.asleep(sleep_for)
                 continue
-
+            assert stop_task is not None
             next_completion = asyncio.create_task(completions.get())
+            wait_to = (
+                max(0.0, next_wake - eff_clock.now())
+                if next_wake is not None and eff_clock is _SYSTEM_CLOCK
+                else None
+            )
             try:
                 done, _pending = await asyncio.wait(
                     {next_completion, stop_task},
+                    timeout=wait_to,
                     return_when=asyncio.FIRST_COMPLETED,
                 )
             except asyncio.CancelledError:
-                # A deadline can cancel the driver after Queue.get() has
-                # removed an event but before this frame consumes it. Restore
-                # ownership so timeout aftermath can salvage that completion.
                 if next_completion.done() and not next_completion.cancelled():
                     completions.put_nowait(next_completion.result())
                 raise
@@ -946,8 +1143,6 @@ async def _async_collected_map(
                     next_completion.cancel()
                     with contextlib.suppress(asyncio.CancelledError):
                         await next_completion
-            # Completion wins a simultaneous wake, preserving the existing
-            # first-classification rule for max_errors versus StopToken.
             stopped_now = stop_task in done
             if next_completion in done:
                 _consume_completion(next_completion.result())
@@ -957,7 +1152,7 @@ async def _async_collected_map(
             if (
                 deadline is not None
                 and eff_clock.now() >= deadline
-                and (in_flight or not source_exhausted)
+                and (in_flight or deferred_heap or key_queues or not source_exhausted)
             ):
                 halt.stop(RunStatus.TIMED_OUT)
             if halt.stopped:
@@ -1002,6 +1197,12 @@ async def _async_collected_map(
                     await asyncio.wait(set(in_flight), timeout=drain)
                 _drain_completions()
 
+        for d_until, d_idx, _d_item, _dc, d_reason in deferred_heap:
+            if results[d_idx] is _PENDING:
+                results[d_idx] = _Failure(Deferred(d_until, d_reason))
+        for q in key_queues.values():
+            for q_idx, _q_item in q:
+                unstarted_indices.append(q_idx)
         unresolved = list(in_flight.values()) + unstarted_indices
         if halt.timed_out:
             assert timeout is not None
@@ -1036,6 +1237,10 @@ async def _async_collected_map(
                 meta.extend((0, 0.0) for _ in range(pad))
                 keys.extend(None for _ in range(pad))
     finally:
+        if keyed is not None and keyed_in_flight:
+            for kkey_rem in list(keyed_in_flight.values()):
+                keyed._release(kkey_rem)
+            keyed_in_flight.clear()
         if breaker is not None and breaker_probe:
             for bkey_p, is_p in list(breaker_probe.values()):
                 if is_p:
@@ -1065,7 +1270,7 @@ async def async_parallel_starmap[R](
     items: Iterable[tuple[Any, ...]] | AsyncIterable[tuple[Any, ...]],
     *,
     concurrency: int = 4,
-    rate_limit: Limiter | RateLimit | float | None = None,
+    rate_limit: Limiter | KeyedLimiter | RateLimit | float | None = None,
     timeout: float | None = None,
     task_timeout: float | None = None,
     on_progress: Callable[[int, int], None] | None = None,
@@ -1077,6 +1282,7 @@ async def async_parallel_starmap[R](
     drain: float | None = None,
     breaker: KeyedBreaker | None = None,
     clock: Clock | None = None,
+    max_deferrals: int = 12,
 ) -> ParallelResult[R]:
     """Like ``async_parallel_map`` but unpacks each item as ``fn(*args)``.
 
@@ -1102,6 +1308,7 @@ async def async_parallel_starmap[R](
         drain=drain,
         breaker=breaker,
         clock=clock,
+        max_deferrals=max_deferrals,
     )
 
 
@@ -1110,7 +1317,7 @@ async def async_parallel_iter[T, R](
     items: Iterable[T] | AsyncIterable[T],
     *,
     concurrency: int = 4,
-    rate_limit: Limiter | RateLimit | float | None = None,
+    rate_limit: Limiter | KeyedLimiter | RateLimit | float | None = None,
     task_timeout: float | None = None,
     window_size: int | None = None,
     retry: Retry | None = None,
@@ -1120,6 +1327,7 @@ async def async_parallel_iter[T, R](
     max_errors: int | None = None,
     stop_on: StopOn | None = None,
     clock: Clock | None = None,
+    max_deferrals: int = 12,
 ) -> AsyncIterator[ItemResult[R]]:
     """Execute async *fn* over *items*, yielding ``ItemResult`` in
     completion order (or input order with ``ordered=True``).
@@ -1184,9 +1392,16 @@ async def async_parallel_iter[T, R](
         raise ValueError(f"concurrency must be >= 1, got {concurrency}")
     _validate_timeout(task_timeout, "task_timeout")
     _validate_max_errors(max_errors)
+    _validate_max_deferrals(max_deferrals)
     _validate_stop_on(stop_on)
     _validate_async_clock(clock, retry, rate_limit)
 
+    keyed = rate_limit if isinstance(rate_limit, KeyedLimiter) else None
+    eff_clock = (
+        clock
+        if clock is not None
+        else (keyed._clock if keyed is not None else _SYSTEM_CLOCK)
+    )
     window = window_size if window_size is not None else 2 * concurrency
     semaphore = asyncio.Semaphore(concurrency)
     limiter = _as_limiter(rate_limit, clock=clock)
@@ -1194,7 +1409,7 @@ async def async_parallel_iter[T, R](
     run_ctx = RunContext(limiter=limiter, token=run_stop)
     halt = _RunStop(on_stop=run_ctx.stop)
 
-    async def _run(item: Any) -> _Outcome:
+    async def _run(item: Any, kkey: KeyType | None = None) -> _Outcome:
         ctx_token = _CURRENT_RUN.set(run_ctx)
         try:
             async with semaphore:
@@ -1210,6 +1425,8 @@ async def async_parallel_iter[T, R](
                     stop_on=stop_on,
                     halt=halt,
                     stop=run_stop,
+                    keyed_limiter=keyed,
+                    keyed_key=kkey,
                 )
         finally:
             _CURRENT_RUN.reset(ctx_token)
@@ -1224,30 +1441,97 @@ async def async_parallel_iter[T, R](
     in_flight: dict[asyncio.Task[_Outcome], int] = {}
     buffered: dict[int, ItemResult[R]] = {}
     keys: dict[int, str | int | bytes | None] = {}
+    keyed_in_flight: dict[int, KeyType] = {}
+    key_queues: OrderedDict[KeyType, deque[tuple[int, Any]]] = OrderedDict()
+    buffered_count = 0
+    max_buffered = max(window * 64, 4096)
+    deferred_heap: list[tuple[float, int, Any, int, str]] = []
+    item_payloads: dict[int, Any] = {}
+    defer_counts: dict[int, int] = {}
+    next_wake: float | None = None
+    has_in_flight_blocked = False
     next_yield = 0
 
-    # THE PULL RACES AS A TASK (v0.9 review): parking the driver in
-    # `await anext(source)` hid already-completed results from the
-    # consumer — a paginated source stalling on a page fetch stalled the
-    # yields of everything that had finished. At most one pull is
-    # outstanding; it sits in the same asyncio.wait as the worker tasks,
-    # so a slow producer delays only admission, never delivery.
     _EXHAUSTED: Any = object()
     pull: asyncio.Task[Any] | None = None
 
     async def _pull_once() -> Any:
-        # StopAsyncIteration must not cross a Task boundary — sentinel it.
         try:
             return await anext(source)
         except StopAsyncIteration:
             return _EXHAUSTED
 
+    def _launch_iter_task(idx: int, item: Any, kkey: KeyType | None) -> None:
+        item_payloads[idx] = item
+        if keyed is not None and kkey is not None:
+            keyed_in_flight[idx] = kkey
+        in_flight[asyncio.create_task(_run(item, kkey))] = idx
+
+    async def _admit_ready() -> None:
+        nonlocal buffered_count, next_wake, has_in_flight_blocked
+        next_wake = None
+        has_in_flight_blocked = False
+        if halt.stopped or run_stop.stopped:
+            return
+        if max_errors is not None and failures >= max_errors:
+            return
+        now = eff_clock.now()
+        while deferred_heap and deferred_heap[0][0] <= now and len(in_flight) < window:
+            can_slot = len(in_flight) + len(buffered) < window or (
+                ordered and next_yield not in buffered
+            )
+            if not can_slot:
+                break
+            _u, d_idx, d_item, _dc, _dr = heapq.heappop(deferred_heap)
+            if keyed is not None:
+                dk = keyed._extract_key(d_item)
+                if dk not in key_queues:
+                    adm, _del = await keyed._try_admit_async(dk)
+                    if adm:
+                        _launch_iter_task(d_idx, d_item, dk)
+                        continue
+                key_queues.setdefault(dk, deque()).append((d_idx, d_item))
+                buffered_count += 1
+            else:
+                _launch_iter_task(d_idx, d_item, None)
+
+        earliest_delay = math.inf
+        if keyed is not None and key_queues:
+            while len(in_flight) < window and key_queues:
+                can_slot = len(in_flight) + len(buffered) < window or (
+                    ordered and next_yield not in buffered
+                )
+                if not can_slot:
+                    break
+                launched_any = False
+                earliest_delay = math.inf
+                for kkey in list(key_queues.keys()):
+                    adm, delay = await keyed._try_admit_async(kkey)
+                    if adm:
+                        q = key_queues[kkey]
+                        q_idx, q_item = q.popleft()
+                        buffered_count -= 1
+                        if not q:
+                            del key_queues[kkey]
+                        else:
+                            key_queues.move_to_end(kkey)
+                        _launch_iter_task(q_idx, q_item, kkey)
+                        launched_any = True
+                        break
+                    if math.isinf(delay):
+                        has_in_flight_blocked = True
+                    elif delay < earliest_delay:
+                        earliest_delay = delay
+                if not launched_any:
+                    break
+        cands: list[float] = []
+        if deferred_heap:
+            cands.append(deferred_heap[0][0])
+        if math.isfinite(earliest_delay):
+            cands.append(eff_clock.now() + earliest_delay)
+        next_wake = min(cands) if cands else None
+
     def _maybe_start_pull() -> None:
-        # The engine invariant: in_flight + buffered never exceeds the
-        # window. Gating admission on the sum (not on completions) is
-        # what keeps ordered mode bounded when a straggler blocks the
-        # buffer. The single outstanding pull starts only when a slot is
-        # free, so admitting its item cannot overshoot.
         nonlocal pull
         if (
             pull is None
@@ -1256,13 +1540,12 @@ async def async_parallel_iter[T, R](
             and not run_stop.stopped
             and (max_errors is None or failures < max_errors)
             and len(in_flight) + len(buffered) < window
+            and (keyed is None or buffered_count < max_buffered)
         ):
             pull = asyncio.create_task(_pull_once())
 
-    def _absorb_pull(task: asyncio.Task[Any]) -> None:
-        # A raising source is an input error and must propagate —
-        # task.result() re-raises it here, in the driver.
-        nonlocal pull, seen, exhausted
+    async def _absorb_pull(task: asyncio.Task[Any]) -> None:
+        nonlocal pull, seen, exhausted, buffered_count
         pull = None
         item = task.result()
         if item is _EXHAUSTED:
@@ -1270,10 +1553,24 @@ async def async_parallel_iter[T, R](
             return
         if halt.stopped or run_stop.stopped:
             return
-        idx = seen  # admission order is the item's index
+        idx = seen
         seen += 1
         keys[idx] = _validate_item_key(item_key(item)) if item_key is not None else None
-        in_flight[asyncio.create_task(_run(item))] = idx
+        if keyed is not None:
+            kkey = keyed._extract_key(item)
+            if kkey not in key_queues:
+                adm, _delay = await keyed._try_admit_async(kkey)
+                if adm:
+                    _launch_iter_task(idx, item, kkey)
+                    await _admit_ready()
+                    _maybe_start_pull()
+                    return
+            key_queues.setdefault(kkey, deque()).append((idx, item))
+            buffered_count += 1
+            await _admit_ready()
+            _maybe_start_pull()
+            return
+        _launch_iter_task(idx, item, None)
         _maybe_start_pull()
 
     fatal_indices: set[int] = set()
@@ -1294,29 +1591,95 @@ async def async_parallel_iter[T, R](
 
     try:
         _maybe_start_pull()
-        while in_flight or pull is not None:
+        while in_flight or pull is not None or deferred_heap or key_queues:
+            if not in_flight and pull is None:
+                if (
+                    halt.stopped
+                    or run_stop.stopped
+                    or (max_errors is not None and failures >= max_errors)
+                ):
+                    if ordered:
+                        while next_yield in buffered:
+                            ordered_result = buffered.pop(next_yield)
+                            next_yield += 1
+                            yield ordered_result
+                            if _yield_ends_stream(ordered_result):
+                                return
+                    break
+                await _admit_ready()
+                _maybe_start_pull()
+                if not in_flight and pull is None:
+                    if not deferred_heap and not key_queues:
+                        break
+                    if has_in_flight_blocked and keyed is not None:
+                        await keyed._wait_for_release_async(0.005)
+                    elif next_wake is not None:
+                        sleep_for = max(0.0, next_wake - eff_clock.now())
+                        if sleep_for > 0:
+                            await eff_clock.asleep(sleep_for)
+                continue
             waiting: set[asyncio.Task[Any]] = set(in_flight)
             if pull is not None:
                 waiting.add(pull)
-            done, _pending = await asyncio.wait(
-                waiting, return_when=asyncio.FIRST_COMPLETED
+            wait_to = (
+                max(0.0, next_wake - eff_clock.now())
+                if next_wake is not None and eff_clock is _SYSTEM_CLOCK
+                else None
             )
+            done, _pending = await asyncio.wait(
+                waiting, timeout=wait_to, return_when=asyncio.FIRST_COMPLETED
+            )
+            if not done:
+                await _admit_ready()
+                _maybe_start_pull()
+                continue
             if pull is not None and pull in done:
                 done.discard(pull)
-                _absorb_pull(pull)
+                await _absorb_pull(pull)
             for task in done:
                 idx = in_flight.pop(task)
-                key = keys.pop(idx)
+                if keyed is not None and idx in keyed_in_flight:
+                    keyed._release(keyed_in_flight.pop(idx))
+                orig_item = item_payloads.pop(idx, _MISSING)
+                key = keys.get(idx)
                 result: ItemResult[R]
                 try:
                     outcome = task.result()
-                    if outcome.stopped and not outcome.fatal:
+                    if outcome.deferred_until is not None:
+                        dcount = defer_counts.get(idx, 0) + 1
+                        defer_counts[idx] = dcount
+                        if dcount > max_deferrals:
+                            keys.pop(idx, None)
+                            result = ItemResult(
+                                idx,
+                                error=Starved(dcount, outcome.deferred_reason),
+                                attempts=0,
+                                duration=outcome.duration,
+                                key=key,
+                            )
+                        else:
+                            heapq.heappush(
+                                deferred_heap,
+                                (
+                                    outcome.deferred_until,
+                                    idx,
+                                    orig_item,
+                                    dcount,
+                                    outcome.deferred_reason,
+                                ),
+                            )
+                            continue
+                    elif outcome.stopped and not outcome.fatal:
+                        keys.pop(idx, None)
                         continue
-                    if outcome.fatal and outcome.error is not None:
-                        fatal_indices.add(idx)
-                        halt.stop(RunStatus.ABORTED, error=outcome.error)
-                    result = _item_result(idx, outcome, key=key)
+                    else:
+                        keys.pop(idx, None)
+                        if outcome.fatal and outcome.error is not None:
+                            fatal_indices.add(idx)
+                            halt.stop(RunStatus.ABORTED, error=outcome.error)
+                        result = _item_result(idx, outcome, key=key)
                 except Exception as exc:
+                    keys.pop(idx, None)
                     result = ItemResult(idx, error=exc, key=key)
                 if not result.ok:
                     failures += 1
@@ -1342,13 +1705,13 @@ async def async_parallel_iter[T, R](
                     return
                 if fatal_yielded:
                     return
+            await _admit_ready()
             _maybe_start_pull()
     finally:
-        # Runs on exhaustion, on caller break (generator close), and when
-        # the items iterator itself raises: cancel everything in flight,
-        # including an in-progress pull — the cancellation lands in the
-        # source and runs its finally (standard asyncio pipeline
-        # semantics; an *idle* source is never touched).
+        if keyed is not None and keyed_in_flight:
+            for kkey_rem in list(keyed_in_flight.values()):
+                keyed._release(kkey_rem)
+            keyed_in_flight.clear()
         if pull is not None:
             pull.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):

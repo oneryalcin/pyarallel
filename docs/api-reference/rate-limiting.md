@@ -149,3 +149,65 @@ For multi-host quotas, implement the two-method `LimiterBackend` protocol
   `next_allowed = GREATEST(next_allowed, now) + interval` when granted.
 - **Redis:** run an atomic Lua GCRA script using `redis.call('TIME')` so all
   hosts share Redis's clock and `pause()` updates the same key's `not_before`.
+
+
+## Per-Key Rate & Concurrency Limiting: `KeyedLimiter` and `Bulkhead`
+
+When fanning out over many hosts or tenants, a single global `Limiter` forces
+every host down to the slowest host's pace. `KeyedLimiter` tracks per-key
+pacing and per-key in-flight concurrency without head-of-line blocking:
+
+```python
+from urllib.parse import urlsplit
+from pyarallel import KeyedLimiter, RateLimit, parallel_map
+
+limiter = KeyedLimiter(
+    key=lambda url: urlsplit(url).hostname or "",
+    rate=RateLimit(1, "second"),
+    max_in_flight=1,
+    max_keys=10_000,
+)
+# Slow down a specific host live (even mid-run)
+limiter.set_rate("slow.example", RateLimit(0.5, "second"))
+
+result = parallel_map(fetch, urls, workers=50, rate_limit=limiter)
+```
+
+- **No head-of-line blocking**: while one key is at `max_in_flight` or waiting
+  for its next token, items for other keys are admitted immediately while
+  strict per-key FIFO order is preserved.
+- **Per-key `Retry-After`**: a 429 on key A calls `limiter.pause("A", wait)`,
+  pausing only key A while key B continues at full speed.
+- **Cross-process spacing**: pass `backend=SqliteLimiterBackend(...)` to share
+  per-key spacing across processes (in-flight counts stay in-process).
+- **`Bulkhead(max_in_flight)`**: a thin wrapper around `KeyedLimiter` with one
+  fixed key for capping concurrent in-flight work across multiple runs sharing
+  one downstream pool.
+
+## Deferring Items Without Failing: `Defer`, `Deferred`, and `Starved`
+
+When an item cannot run right now (cooldown, long pacing window, unready
+dependency) but has not failed, raise `Defer(until=..., reason=...)`:
+
+```python
+import time
+from pyarallel import Defer, parallel_map
+
+
+def fetch(url):
+    wait = check_cooldown(url)
+    if wait > 5.0:
+        raise Defer(until=time.monotonic() + wait, reason="cooldown")
+    return do_fetch(url)
+
+
+result = parallel_map(fetch, urls, workers=20, max_deferrals=12)
+for idx, deferred in result.deferred():
+    reschedule(urls[idx], deferred.until, deferred.reason)
+```
+
+- `Retry` never catches `Defer` (zero attempts spent on deferral).
+- Items exceeding `max_deferrals` (default `12`) become `Starved(deferrals, reason)`.
+- On `timeout=` or `StopToken`, still-deferred items are reported as
+  `Deferred(until, reason)` via `result.deferred()` and are never checkpointed
+  as done.

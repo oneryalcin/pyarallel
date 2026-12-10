@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- New: `KeyedLimiter` and `Bulkhead` (#59, closes #46) — per-key rate and
+  in-flight concurrency limiting without head-of-line blocking, preserving
+  per-key FIFO order, per-key `Retry-After` pauses, live mid-run
+  `set_rate(key, rate)`, LRU eviction of idle keys (`max_keys=`), and optional
+  `backend=` for cross-process per-key spacing. `Bulkhead(n)` provides a thin
+  reusable cross-operation concurrency cap over `KeyedLimiter`.
+- New: `Defer`, `Deferred`, `Starved`, `ParallelResult.deferred()`, and
+  `max_deferrals=12` (#62) — tasks (or helpers deep inside tasks) can
+  `raise Defer(until=..., reason=...)` to return an item to the engine's
+  waiting set without spending a retry attempt or holding a worker slot.
+  Items exceeding `max_deferrals` become `Starved`; items still deferred on
+  timeout/stop are reported as `Deferred(until, reason)` via `result.deferred()`
+  and are never checkpointed as done.
 - New: `current_run()` / `RunContext` (#64) and `stop_on=` + unified stop state
   (#65). Inside any running task (thread, sequential, or async),
   `current_run()` exposes `.limiter` (for taking extra per-request tokens inside
