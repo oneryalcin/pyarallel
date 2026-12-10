@@ -1272,11 +1272,9 @@ def _collected_map(
                 if deadline is not None and eff_clock.now() >= deadline:
                     halt.stop(RunStatus.TIMED_OUT)
                     break
-            if halt.stopped:
-                break
-            assert event is not None
-            _consume_completion(event)
-            _drain_completions()
+            if event is not None:
+                _consume_completion(event)
+                _drain_completions()
             if halt.stopped:
                 break
 
