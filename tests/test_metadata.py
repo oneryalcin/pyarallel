@@ -392,7 +392,6 @@ class TestOnResult:
     def test_mixed_live_and_cached_results_keep_completion_order(
         self, tmp_path, monkeypatch
     ):
-        from pyarallel import core
 
         checkpoint = tmp_path / "mixed-on-result.db"
 
@@ -401,15 +400,17 @@ class TestOnResult:
 
         parallel_map(work, [1], checkpoint=checkpoint, checkpoint_key=int)
 
+        from pyarallel import _sync_collected
+
         submitted = []
-        original_submit = core._submit_task
+        original_submit = _sync_collected._submit_task
 
         def capture_submit(*args, **kwargs):
             future = original_submit(*args, **kwargs)
             submitted.append(future)
             return future
 
-        monkeypatch.setattr(core, "_submit_task", capture_submit)
+        monkeypatch.setattr(_sync_collected, "_submit_task", capture_submit)
 
         def source():
             yield 0
@@ -487,7 +488,6 @@ class TestOnResult:
     def test_process_completion_publishes_before_later_cache_hit(
         self, tmp_path, monkeypatch
     ):
-        from pyarallel import core
 
         checkpoint = tmp_path / "process-mixed-on-result.db"
         parallel_map(
@@ -499,8 +499,10 @@ class TestOnResult:
             checkpoint_key=int,
         )
 
+        from pyarallel import _sync_collected
+
         submitted = []
-        original_submit = core._submit_task
+        original_submit = _sync_collected._submit_task
 
         def capture_submit(*args, **kwargs):
             future = original_submit(*args, **kwargs)
@@ -510,7 +512,7 @@ class TestOnResult:
             submitted.append(future)
             return future
 
-        monkeypatch.setattr(core, "_submit_task", capture_submit)
+        monkeypatch.setattr(_sync_collected, "_submit_task", capture_submit)
 
         def source():
             yield 0
@@ -591,7 +593,7 @@ class TestOnResult:
     async def test_async_mixed_live_and_cached_completion_order(
         self, tmp_path, monkeypatch
     ):
-        from pyarallel import aio
+        from pyarallel import _async_drivers
 
         checkpoint = tmp_path / "async-mixed-on-result.db"
 
@@ -611,7 +613,7 @@ class TestOnResult:
                 submitted_event.set()
             return task
 
-        monkeypatch.setattr(aio.asyncio, "create_task", capture_task)
+        monkeypatch.setattr(_async_drivers.asyncio, "create_task", capture_task)
 
         async def source():
             yield 0
@@ -635,7 +637,7 @@ class TestOnResult:
     async def test_async_cached_completion_does_not_drain_source_after_abort(
         self, tmp_path, monkeypatch
     ):
-        from pyarallel import aio
+        from pyarallel import _async_drivers
 
         checkpoint = tmp_path / "async-cached-abort.db"
 
@@ -657,7 +659,7 @@ class TestOnResult:
                 submitted_event.set()
             return task
 
-        monkeypatch.setattr(aio.asyncio, "create_task", capture_task)
+        monkeypatch.setattr(_async_drivers.asyncio, "create_task", capture_task)
         pulled = []
 
         async def source():
@@ -685,7 +687,7 @@ class TestOnResult:
     async def test_async_timeout_restores_completion_owned_by_wait_helper(
         self, monkeypatch
     ):
-        from pyarallel import aio
+        from pyarallel import _async_drivers
 
         original_wait = asyncio.wait
 
@@ -705,7 +707,7 @@ class TestOnResult:
                 await asyncio.sleep(1)
             return done, pending
 
-        monkeypatch.setattr(aio.asyncio, "wait", delay_after_completion_get)
+        monkeypatch.setattr(_async_drivers.asyncio, "wait", delay_after_completion_get)
         seen = []
 
         async def work(value):

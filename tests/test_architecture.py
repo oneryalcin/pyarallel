@@ -51,14 +51,67 @@ _ALLOWED_INTERNAL_IMPORTS: dict[str, set[str]] = {
         "result",
         "stop",
     },
-    "_procexec": set(),
-    "_run": {"result"},
-    "aio": {
+    "_async_drivers": {
+        "_async_exec",
         "_run",
         "breaker",
         "checkpoint",
         "clock",
         "context",
+        "limiter",
+        "policies",
+        "result",
+        "stop",
+    },
+    "_async_exec": {
+        "_run",
+        "breaker",
+        "clock",
+        "limiter",
+        "policies",
+        "result",
+        "stop",
+    },
+    "_procexec": set(),
+    "_run": {"result"},
+    "_sync_collected": {
+        "_run",
+        "_sync_exec",
+        "breaker",
+        "checkpoint",
+        "clock",
+        "context",
+        "limiter",
+        "policies",
+        "result",
+        "stop",
+    },
+    "_sync_exec": {
+        "_procexec",
+        "_run",
+        "breaker",
+        "clock",
+        "limiter",
+        "policies",
+        "result",
+        "stop",
+    },
+    "_sync_stream": {
+        "_run",
+        "_sync_exec",
+        "clock",
+        "context",
+        "limiter",
+        "policies",
+        "result",
+        "stop",
+    },
+    "aio": {
+        "_async_drivers",
+        "_async_exec",
+        "_run",
+        "breaker",
+        "clock",
         "limiter",
         "policies",
         "result",
@@ -71,10 +124,11 @@ _ALLOWED_INTERNAL_IMPORTS: dict[str, set[str]] = {
     "core": {
         "_procexec",
         "_run",
+        "_sync_collected",
+        "_sync_exec",
+        "_sync_stream",
         "breaker",
-        "checkpoint",
         "clock",
-        "context",
         "limiter",
         "policies",
         "result",
@@ -421,17 +475,10 @@ def test_every_public_export_has_docstring() -> None:
     assert not missing, f"Public export(s) missing own docstrings: {missing}"
 
 
-# Per-function/method LOC ratchet: any new function or method in pyarallel/
-# must stay <= 200 LOC, and existing driver monoliths have explicit ceilings
-# so future PRs can only shrink them, never silently stack more complexity.
+# Per-function/method LOC ratchet: EVERY function and method in pyarallel/
+# must stay <= 200 LOC (zero grandfathered exceptions).
 _DEFAULT_MAX_FUNC_LOC = 200
-_LEGACY_FUNC_LOC_CEILINGS: dict[tuple[str, str], int] = {
-    ("core", "parallel_map"): 235,
-    ("core", "_sequential_collected_map"): 370,
-    ("core", "parallel_iter"): 420,
-    ("aio", "_async_execute_outcome"): 215,
-    ("aio", "async_parallel_iter"): 400,
-}
+_LEGACY_FUNC_LOC_CEILINGS: dict[tuple[str, str], int] = {}
 
 
 def test_primary_entrypoints_document_all_kwargs() -> None:

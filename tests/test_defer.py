@@ -598,3 +598,30 @@ class TestDeferColdReviewRegressions:
             assert aitems[0].attempts == 2
 
         asyncio.run(_async_stream())
+
+    def test_sequential_iter_starved_does_not_double_count_attempts(self) -> None:
+        """Sequential streaming must count prior attempts once when Starved."""
+        clock = FakeClock()
+        calls = 0
+
+        def work(x: int) -> int:
+            nonlocal calls
+            calls += 1
+            if calls % 2 == 1:
+                raise ConnectionError("transient")
+            raise Defer.after(1.0, reason="still busy", clock=clock)
+
+        items = list(
+            parallel_iter(
+                work,
+                [1],
+                retry=Retry(attempts=3, backoff=0, jitter=False, clock=clock),
+                clock=clock,
+                max_deferrals=1,
+                sequential=True,
+            )
+        )
+        assert len(items) == 1
+        assert isinstance(items[0].error, Starved)
+        # 2 transient failures interleaved with 2 deferrals -> 2 attempts, not 4.
+        assert items[0].attempts == 2
