@@ -37,11 +37,12 @@ def _worker_acquire(db_path: str, key: str, duration: float, out_queue) -> None:
     out_queue.put(count)
 
 
-def _worker_pause_check(db_path: str, key: str, ready_q, done_q) -> None:
+def _worker_pause_check(db_path: str, key: str, ready_q, go_ev, done_q) -> None:
     """Child process worker: measure elapsed time to acquire after parent pause."""
     with SqliteLimiterBackend(db_path) as backend:
         limiter = Limiter(RateLimit(100, "second", burst=1), backend=backend, key=key)
         ready_q.put("ready")
+        assert go_ev.wait(timeout=10.0)
         t0 = time.monotonic()
         assert limiter.wait(timeout=5.0)
         done_q.put(time.monotonic() - t0)
@@ -98,18 +99,23 @@ class TestSqliteLimiterBackend:
             parent_limiter = Limiter(
                 RateLimit(100, "second", burst=1), backend=backend, key="k"
             )
-            parent_limiter.pause(0.4)
-
             ctx = multiprocessing.get_context("spawn")
             ready_q = ctx.Queue()
+            go_ev = ctx.Event()
             done_q = ctx.Queue()
-            p = ctx.Process(target=_worker_pause_check, args=(db, "k", ready_q, done_q))
+            p = ctx.Process(
+                target=_worker_pause_check, args=(db, "k", ready_q, go_ev, done_q)
+            )
             p.start()
             assert ready_q.get(timeout=10.0) == "ready"
+            # Pause after the child has spawned so process boot time cannot
+            # consume the pause window on slow CI runners.
+            parent_limiter.pause(0.4)
+            go_ev.set()
             p.join(timeout=10.0)
             assert p.exitcode == 0
             waited = done_q.get(timeout=5.0)
-            assert waited >= 0.15
+            assert waited >= 0.25
 
     def test_works_with_parallel_map_and_async_parallel_map(
         self, tmp_path: Path
