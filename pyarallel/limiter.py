@@ -27,6 +27,12 @@ from .policies import RateLimit
 
 KeyType = str | int | bytes
 
+_MAX_SYSTEM_SLEEP = 86400.0  # avoid platform time_t OverflowError on huge waits
+
+
+def _sleep_chunk(delay: float, clock: Clock) -> float:
+    return min(delay, _MAX_SYSTEM_SLEEP) if clock is _SYSTEM_CLOCK else delay
+
 
 @runtime_checkable
 class LimiterBackend(Protocol):
@@ -357,6 +363,17 @@ class Limiter:
         self._updated = max(self._updated, now)
         self._rate = min(self._ceiling, max(self._floor, new_rate))
 
+    def _has_active_pacing(self, now: float) -> bool:
+        """True when this in-process limiter still holds pause or refill debt."""
+        if self._backend is not None:
+            return False
+        with self._lock:
+            if self._not_before > now:
+                return True
+            elapsed = max(0.0, now - self._updated)
+            current = min(self._capacity, self._tokens + elapsed * self._rate)
+            return current < self._capacity
+
     def _set_rate(self, spec: RateLimit) -> None:
         """Update the limiter's rate spec live while preserving accrued tokens."""
         with self._lock:
@@ -446,10 +463,10 @@ class Limiter:
             if deadline is not None and self._clock.now() + delay > deadline:
                 return False
             if stop_wait is not None and self._clock is _SYSTEM_CLOCK:
-                if stop_wait(delay):
+                if stop_wait(_sleep_chunk(delay, self._clock)):
                     return False
             else:
-                self._clock.sleep(delay)
+                self._clock.sleep(_sleep_chunk(delay, self._clock))
 
     def wait(self, timeout: float | None = None) -> bool:
         """Block the calling thread until a token is granted.
@@ -474,7 +491,7 @@ class Limiter:
                 return True
             if deadline is not None and self._clock.now() + delay > deadline:
                 return False
-            await self._clock.asleep(delay)
+            await self._clock.asleep(_sleep_chunk(delay, self._clock))
 
     async def wait_async(self) -> None:
         """Await until a token is granted."""
@@ -677,36 +694,42 @@ class KeyedLimiter:
             return Limiter(spec, backend=self._backend, key=_backend_key_str(key))
         return Limiter(spec, clock=self._clock)
 
-    def _evict_if_full_locked(self) -> None:
+    def _evict_if_full_locked(self, *, exclude: KeyType | None = None) -> None:
+        now = self._clock.now()
         while len(self._keys) > self._max_keys:
             victim: KeyType | None = None
-            now = self._clock.now()
+            skipped: list[KeyType] = []
             for candidate, entry in self._keys.items():
-                if entry.in_flight > 0:
+                if candidate == exclude or entry.in_flight > 0:
+                    skipped.append(candidate)
+                    if len(skipped) >= 8:
+                        break
                     continue
-                if (
-                    entry.limiter is not None
-                    and entry.limiter._backend is None
-                    and entry.limiter._not_before > now
-                ):
+                if entry.limiter is not None and entry.limiter._has_active_pacing(now):
+                    skipped.append(candidate)
+                    if len(skipped) >= 8:
+                        break
                     continue
                 victim = candidate
                 break
+            for k in skipped:
+                self._keys.move_to_end(k)
             if victim is None:
-                # Every key is active or paused; stop evicting rather than
-                # dropping live in-flight accounting.
+                # Oldest sampled keys are still in-flight, paused, or owing
+                # refill time; rotated to tail so idle keys surface next time.
                 break
             self._keys.pop(victim, None)
-            self._rate_overrides.pop(victim, None)
 
     def _get_entry_locked(self, key: KeyType) -> _KeyBucket:
         entry = self._keys.get(key)
         if entry is None:
             entry = _KeyBucket(self._make_limiter_locked(key))
             self._keys[key] = entry
-            self._evict_if_full_locked()
+            self._evict_if_full_locked(exclude=key)
         else:
             self._keys.move_to_end(key)
+            if len(self._keys) > self._max_keys:
+                self._evict_if_full_locked(exclude=key)
         return entry
 
     def set_rate(self, key: KeyType, rate: RateLimit | float) -> None:
@@ -737,9 +760,8 @@ class KeyedLimiter:
             return
         with self._lock:
             entry = self._get_entry_locked(key)
-            lim = entry.limiter
-        if lim is not None:
-            lim.pause(seconds)
+            if entry.limiter is not None:
+                entry.limiter.pause(seconds)
 
     async def _pause_async(self, key: KeyType, seconds: float) -> None:
         if self._backend is not None:

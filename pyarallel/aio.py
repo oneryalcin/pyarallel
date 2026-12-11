@@ -444,16 +444,18 @@ async def _async_execute_outcome(
                 ):
                     retry_limiter._on_throttle(sent_at)
                 break
-            server_wait = retry._server_wait(exc)
+            server_wait = retry._raw_server_wait(exc)
             if retry_limiter is not None and (
                 (server_wait is not None and server_wait > 0) or retry._is_throttle(exc)
             ):
                 retry_limiter._on_throttle(sent_at)
-            if server_wait is not None:
+            if server_wait is not None and server_wait > 0:
                 if keyed_limiter is not None and keyed_key is not None:
                     await keyed_limiter._pause_async(keyed_key, server_wait)
                 elif limiter is not None:
                     await limiter._pause_async(server_wait)
+            if retry._exceeds_max_server_wait(server_wait):
+                break  # max_server_wait bounds blocking, never early send
             if attempt < attempts - 1:
                 delay = (
                     server_wait if server_wait is not None else retry._delay(attempt)
