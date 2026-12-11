@@ -613,6 +613,15 @@ def _validate_clock(
                 "clock= does not match KeyedBreaker's clock; pass the same "
                 "Clock instance to both"
             )
+    elif (
+        breaker is not None
+        and breaker._on_open == "defer"
+        and breaker._clock is not _SYSTEM_CLOCK
+    ):
+        raise ValueError(
+            "KeyedBreaker(on_open='defer') uses a custom clock; pass the same "
+            "clock= to parallel_map"
+        )
 
 
 def _build_task_fn(

@@ -4,8 +4,10 @@ A ``KeyedBreaker`` tracks refusal signals per target key (e.g. hostname or
 tenant). Once *threshold* refusals occur within *within* seconds, the key
 trips open for *cooldown* seconds (or for the rest of the run when
 ``cooldown=None``). Subsequent items for that key are not submitted to workers
-and are reported as ``Skipped`` instead — other keys continue unaffected, and
-refusals are never retried even when ``Retry`` is configured.
+and are either reported as ``Skipped`` (``on_open="skip"``, the default) or
+deferred until cooldown/probe resolution (``on_open="defer"``) — other keys
+continue unaffected, and refusals are never retried even when ``Retry`` is
+configured.
 """
 
 from __future__ import annotations
@@ -14,11 +16,13 @@ import math
 import threading
 from collections import OrderedDict, deque
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Literal
 
 from .clock import _SYSTEM_CLOCK, Clock
 
 KeyType = str | int | bytes
+BreakerOpenAction = Literal["skip", "defer"]
+BreakerState = Literal["closed", "open", "half_open"]
 
 
 def _validate_breaker_key(value: object) -> KeyType:
@@ -52,7 +56,10 @@ class KeyedBreaker:
 
     After *cooldown* seconds, the next item for a tripped key runs as a
     single half-open probe: success closes the breaker; another refusal
-    re-opens it for another *cooldown*.
+    re-opens it for another *cooldown*. Set ``on_open="defer"`` (requires a
+    finite *cooldown*) to park open-key items until cooldown elapses instead
+    of marking them ``Skipped``. Use :meth:`state` to inspect whether a key is
+    ``"closed"``, ``"open"``, or ``"half_open"``.
 
     Example::
 
@@ -77,6 +84,7 @@ class KeyedBreaker:
         "_threshold",
         "_within",
         "_cooldown",
+        "_on_open",
         "_max_keys",
         "_clock",
         "_lock",
@@ -91,6 +99,7 @@ class KeyedBreaker:
         threshold: int = 2,
         within: float = 600.0,
         cooldown: float | None = 3600.0,
+        on_open: BreakerOpenAction = "skip",
         max_keys: int = 10_000,
         clock: Clock | None = None,
     ) -> None:
@@ -121,6 +130,15 @@ class KeyedBreaker:
                 f"KeyedBreaker cooldown must be > 0 and finite (or None), "
                 f"got {cooldown!r}"
             )
+        if on_open not in ("skip", "defer"):
+            raise ValueError(
+                f'KeyedBreaker on_open must be "skip" or "defer", got {on_open!r}'
+            )
+        if on_open == "defer" and cooldown is None:
+            raise ValueError(
+                "KeyedBreaker on_open='defer' requires a finite cooldown= "
+                "(cannot defer indefinitely)"
+            )
         if isinstance(max_keys, bool) or not isinstance(max_keys, int) or max_keys < 1:
             raise ValueError(
                 f"KeyedBreaker max_keys must be an int >= 1, got {max_keys!r}"
@@ -135,6 +153,7 @@ class KeyedBreaker:
         self._threshold = threshold
         self._within = float(within)
         self._cooldown = float(cooldown) if cooldown is not None else None
+        self._on_open: BreakerOpenAction = on_open
         self._max_keys = max_keys
         self._clock: Clock = clock if clock is not None else _SYSTEM_CLOCK
         self._lock = threading.Lock()
@@ -172,26 +191,45 @@ class KeyedBreaker:
     def _matches_refusal(self, exc: Exception) -> bool:
         return bool(self._trip_on(exc))
 
-    def _admit(self, k: KeyType) -> tuple[bool, bool]:
-        """Return ``(allowed, is_probe)`` for key *k*.
+    def _admit_checked(self, k: KeyType) -> tuple[bool, bool, float | None]:
+        """Atomically return ``(allowed, is_probe, defer_until)`` for key *k*.
 
         Closed keys are allowed immediately. Tripped keys reject until
-        *cooldown* elapses, then admit exactly one half-open probe at a time.
+        *cooldown* elapses, then admit one half-open probe at a time. When
+        ``on_open="defer"``, open keys return their ``open_until`` timestamp,
+        and keys with a half-open probe already in flight return ``math.inf``
+        so the driver can park waiters until the probe resolves.
         """
         with self._lock:
             state = self._states.get(k)
             if state is None:
-                return True, False
+                return True, False, None
             self._states.move_to_end(k)
             if state.open_until is None:
-                return True, False
+                return True, False, None
             now = self._clock.now()
             if now < state.open_until:
-                return False, False
+                if self._on_open == "defer":
+                    return False, False, state.open_until
+                return False, False, None
             if state.probing:
-                return False, False
+                if self._on_open == "defer":
+                    return False, False, math.inf
+                return False, False, None
             state.probing = True
-            return True, True
+            return True, True, None
+
+    def _probe_poll_until(self) -> float:
+        """Fallback wake timestamp when another run owns the active probe."""
+        assert self._cooldown is not None
+        now = self._clock.now()
+        probe_wait = min(self._cooldown * 0.1, 0.25)
+        return max(now + probe_wait, math.nextafter(now, math.inf))
+
+    def _admit(self, k: KeyType) -> tuple[bool, bool]:
+        """Return ``(allowed, is_probe)`` for key *k*."""
+        allowed, is_probe, _defer_until = self._admit_checked(k)
+        return allowed, is_probe
 
     def _on_success(self, k: KeyType, *, is_probe: bool) -> None:
         if not is_probe:
@@ -252,13 +290,25 @@ class KeyedBreaker:
             if state is not None:
                 state.probing = False
 
-    def is_open(self, key: KeyType) -> bool:
-        """True if *key* is currently tripped open (cooldown has not elapsed)."""
+    def state(self, key: KeyType) -> BreakerState:
+        """Current circuit state for *key*: closed, open, or half_open."""
+        k = _validate_breaker_key(key)
         with self._lock:
-            state = self._states.get(key)
-            if state is None or state.open_until is None:
-                return False
-            return self._clock.now() < state.open_until
+            st = self._states.get(k)
+            if st is None or st.open_until is None:
+                return "closed"
+            if self._clock.now() < st.open_until:
+                return "open"
+            return "half_open"
+
+    def is_open(self, key: KeyType) -> bool:
+        """True if *key* is currently open (cooldown has not elapsed).
+
+        Returns ``False`` once cooldown elapses and the key enters
+        ``"half_open"``; use :meth:`state` to distinguish ``"open"`` from
+        ``"half_open"``.
+        """
+        return self.state(key) == "open"
 
     def reset(self, key: KeyType | None = None) -> None:
         """Close the breaker for *key*, or for all keys when *key* is ``None``."""
