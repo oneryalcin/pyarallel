@@ -19,7 +19,12 @@ from pyarallel import (
     StopToken,
     parallel_map,
 )
-from pyarallel._run import _fill_collected_aftermath, _RunStop, _stop_outcome_error
+from pyarallel._run import (
+    _AdmissionQueue,
+    _fill_collected_aftermath,
+    _RunStop,
+    _stop_outcome_error,
+)
 from pyarallel.result import _PENDING, _Failure
 from pyarallel.testing import FakeClock
 
@@ -125,3 +130,31 @@ def test_stop_token_does_not_leak_callback_on_checkpoint_open_error(
     with pytest.raises(CheckpointError):
         parallel_map(lambda x: x, [1, 2], checkpoint=bad_ckpt, stop=token)
     assert token._callbacks == []
+
+
+def test_admission_queue_defer_starve_key_fifo_and_wake() -> None:
+    aq = _AdmissionQueue()
+    assert not aq.has_waiting
+
+    # Deferral within cap enqueues onto deferred_heap; exceeding cap returns Starved.
+    assert aq.record_defer(0, "a", 10.0, "wait", max_deferrals=1) is None
+    assert aq.has_waiting
+    assert aq.deferred_heap.pop()[0] == 10.0
+    starved = aq.record_defer(0, "a", 12.0, "still busy", max_deferrals=1)
+    assert starved is not None and starved.deferrals == 2
+
+    # Per-key FIFO + round-robin rotation.
+    aq.enqueue_key("k1", 1, "x1")
+    aq.enqueue_key("k1", 2, "x2")
+    aq.enqueue_key("k2", 3, "y1")
+    assert aq.buffered_count == 3
+    assert aq.dequeue_key("k1") == (1, "x1")
+    assert list(aq.key_queues.keys()) == ["k2", "k1"]
+    assert aq.dequeue_key("k2") == (3, "y1")
+    assert list(aq.key_queues.keys()) == ["k1"]
+    assert aq.buffered_count == 1
+
+    # Next-wake picks minimum of deferred_heap and earliest_delay.
+    assert aq.record_defer(4, "z", 50.0, "later", max_deferrals=5) is None
+    assert aq.update_next_wake(now=40.0, earliest_delay=5.0) == 45.0
+    assert aq.update_next_wake(now=40.0, earliest_delay=20.0) == 50.0

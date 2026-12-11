@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.12.0 — 2026-12-11 — production resilience & virtual-time testing
 
 - New: API symmetry polish — added `ParallelResult.skipped()` (mirroring
   `.deferred()`), added `max_errors=` and `stop=` to `parallel_starmap` /

@@ -48,6 +48,7 @@ from ._procexec import (
 )
 from ._run import (
     StopOn,
+    _AdmissionQueue,
     _fill_collected_aftermath,
     _matches_stop_on,
     _progress_total,
@@ -747,9 +748,8 @@ def parallel_map[T, R](
             module-level functions, no shared limiter, no contextvars), and
             C extensions that don't support subinterpreters (numpy among
             them) fail with ``ImportError`` inside workers.
-        rate_limit: ``RateLimit`` spec, a plain number (ops per second), or
-            a shared ``Limiter`` instance to draw from one budget across
-            multiple calls.
+        rate_limit: ``RateLimit`` spec, a plain number (ops per second),
+            shared ``Limiter``, per-key ``KeyedLimiter``, or ``Bulkhead``.
         timeout: Total wall-clock timeout in seconds for the whole
             operation. On expiry the result's ``timed_out`` flag is set;
             unfinished sized slots are marked with ``TimeoutError``,
@@ -794,6 +794,10 @@ def parallel_map[T, R](
             Duplicate keys raise ``CheckpointError``; the item fingerprint
             check still applies (a changed payload under the same key
             recomputes).
+        checkpoint_version: Semantic version fence (str, int, bytes, or tuple
+            thereof) stored in the checkpoint header. Resuming with a
+            different version raises ``CheckpointError``. Requires
+            ``checkpoint=``.
         max_errors: Abort after this many failures (counted after retries
             are exhausted). Because admission is windowed, a dead API
             costs the abort-trigger point plus one window of calls, not
@@ -803,6 +807,26 @@ def parallel_map[T, R](
             the stop: sized inputs get one ``Aborted`` entry per unseen
             item, unsized inputs return a result covering only the items
             actually pulled.
+        stop_on: Tuple of fatal ``Exception`` subclasses or predicate
+            ``fn(exc) -> bool``. Matches bypass ``Retry``, abort the run
+            immediately as ``RunStatus.ABORTED``, and set
+            ``result.stop_error``.
+        stop: Cooperative ``StopToken`` latch. Calling ``token.stop()`` from
+            any thread or signal handler ceases admission and reports
+            ``RunStatus.CANCELLED``; any early stop on this run also flips
+            the token.
+        drain: Bounded seconds to let already-running items finish and
+            commit to the checkpoint on stop before returning.
+        interrupt: ``"raise"`` (default) or ``"stop"``. With ``"stop"`` on
+            the main thread, the first ``SIGINT`` (Ctrl-C) stops and drains
+            cooperatively; a second ``SIGINT`` raises ``KeyboardInterrupt``.
+        breaker: Per-target ``KeyedBreaker`` circuit breaker (``executor="thread"``
+            or ``sequential=True`` only). Open keys yield ``Skipped`` items
+            without tripping ``max_errors``.
+        clock: Injectable ``Clock`` (such as ``pyarallel.testing.FakeClock``)
+            for deterministic virtual-time tests.
+        max_deferrals: Maximum times an item may ``raise Defer(...)`` before
+            failing with ``Starved`` (default ``12``).
         sequential: Run every item inline in the calling thread — no
             pool, real stack traces, working breakpoints, deterministic
             order. Honors rate_limit, retry, checkpoint, on_progress, and
@@ -988,15 +1012,10 @@ def _collected_map(
     in_flight: dict[Future[_Outcome], int] = {}
     breaker_probe: dict[int, tuple[str | int | bytes, bool]] = {}
     keyed_in_flight: dict[int, KeyType] = {}
-    key_queues: OrderedDict[KeyType, deque[tuple[int, Any]]] = OrderedDict()
-    buffered_count = 0
+    aq = _AdmissionQueue()
     max_buffered = max(window * 64, 4096)
-    deferred_heap: list[tuple[float, int, Any, int, str]] = []
     item_payloads: dict[int, Any] = {}
-    defer_counts: dict[int, int] = {}
     source_exhausted = False
-    next_wake: float | None = None
-    has_in_flight_blocked = False
     # (future, index, outcome, infrastructure_error). Thread workers enqueue
     # from inside the submitted callable, before their Future becomes done;
     # process/interpreter workers enqueue from the Future callback. That makes
@@ -1168,10 +1187,9 @@ def _collected_map(
             raise
 
     def _submit_next() -> bool:
-        nonlocal completed, buffered_count, source_exhausted, next_wake
-        nonlocal has_in_flight_blocked
-        next_wake = None
-        has_in_flight_blocked = False
+        nonlocal completed, source_exhausted
+        aq.next_wake = None
+        aq.has_in_flight_blocked = False
         if run_stop.stopped:
             halt.stop(RunStatus.CANCELLED)
             return False
@@ -1181,11 +1199,11 @@ def _collected_map(
 
         # 1. Re-admit any ready deferred items first.
         now = eff_clock.now()
-        while deferred_heap and deferred_heap[0][0] <= now:
-            _until, d_idx, d_item, _dcount, _dreason = heapq.heappop(deferred_heap)
+        while aq.deferred_heap and aq.deferred_heap[0][0] <= now:
+            _until, d_idx, d_item, _dcount, _dreason = heapq.heappop(aq.deferred_heap)
             if keyed is not None:
                 kkey = keyed._extract_key(d_item)
-                if kkey not in key_queues:
+                if kkey not in aq.key_queues:
                     admitted, _delay = keyed._try_admit(kkey)
                     if admitted:
                         if _launch_item(d_idx, d_item, kkey):
@@ -1193,8 +1211,7 @@ def _collected_map(
                         if halt.stopped:
                             return False
                         continue
-                key_queues.setdefault(kkey, deque()).append((d_idx, d_item))
-                buffered_count += 1
+                aq.enqueue_key(kkey, d_idx, d_item)
             else:
                 if _launch_item(d_idx, d_item, None):
                     return True
@@ -1203,31 +1220,27 @@ def _collected_map(
 
         # 2. Check queued keys ONCE per _submit_next call in per-key FIFO order.
         earliest_delay = math.inf
-        if keyed is not None and key_queues:
-            for kkey in list(key_queues.keys()):
-                while kkey in key_queues:
+        if keyed is not None and aq.key_queues:
+            for kkey in list(aq.key_queues.keys()):
+                while kkey in aq.key_queues:
                     admitted, delay = keyed._try_admit(kkey)
                     if admitted:
-                        q = key_queues[kkey]
-                        q_idx, q_item = q.popleft()
-                        buffered_count -= 1
-                        if not q:
-                            del key_queues[kkey]
-                        else:
-                            key_queues.move_to_end(kkey)
+                        q_idx, q_item = aq.dequeue_key(kkey)
                         if _launch_item(q_idx, q_item, kkey):
                             return True
                         if halt.stopped:
                             return False
                         continue
                     if math.isinf(delay):
-                        has_in_flight_blocked = True
+                        aq.has_in_flight_blocked = True
                     elif delay < earliest_delay:
                         earliest_delay = delay
                     break
 
         # 3. Pull from source while we have lookahead room (no O(K*N) rescan).
-        while not source_exhausted and (keyed is None or buffered_count < max_buffered):
+        while not source_exhausted and (
+            keyed is None or aq.buffered_count < max_buffered
+        ):
             if run_stop.stopped:
                 halt.stop(RunStatus.CANCELLED)
                 return False
@@ -1280,7 +1293,7 @@ def _collected_map(
 
             if keyed is not None:
                 kkey = keyed._extract_key(item)
-                if kkey not in key_queues:
+                if kkey not in aq.key_queues:
                     admitted, delay = keyed._try_admit(kkey)
                     if admitted:
                         if _launch_item(idx, item, kkey):
@@ -1289,11 +1302,10 @@ def _collected_map(
                             return False
                         continue
                     if math.isinf(delay):
-                        has_in_flight_blocked = True
+                        aq.has_in_flight_blocked = True
                     elif delay < earliest_delay:
                         earliest_delay = delay
-                key_queues.setdefault(kkey, deque()).append((idx, item))
-                buffered_count += 1
+                aq.enqueue_key(kkey, idx, item)
                 continue
 
             if _launch_item(idx, item, None):
@@ -1301,12 +1313,7 @@ def _collected_map(
             if halt.stopped:
                 return False
 
-        candidates: list[float] = []
-        if deferred_heap:
-            candidates.append(deferred_heap[0][0])
-        if math.isfinite(earliest_delay):
-            candidates.append(eff_clock.now() + earliest_delay)
-        next_wake = min(candidates) if candidates else None
+        aq.update_next_wake(eff_clock.now(), earliest_delay)
         return False
 
     def _absorb_payload(
@@ -1333,29 +1340,22 @@ def _collected_map(
                     bkey_p, is_p = breaker_probe.pop(idx)
                     if is_p:
                         breaker._on_probe_aborted(bkey_p)
-                dcount = defer_counts.get(idx, 0) + 1
-                defer_counts[idx] = dcount
-                if dcount > max_deferrals:
-                    error = Starved(dcount, outcome.deferred_reason)
+                starved = aq.record_defer(
+                    idx,
+                    orig_item,
+                    outcome.deferred_until,
+                    outcome.deferred_reason,
+                    max_deferrals,
+                )
+                if starved is not None:
                     meta[idx] = (0, outcome.duration)
-                    results[idx] = _Failure(error)
+                    results[idx] = _Failure(starved)
                     failures += 1
                     if max_errors is not None and failures >= max_errors:
                         halt.stop(RunStatus.ABORTED)
                     completed += 1
                     _report_result(idx)
                     _report()
-                    return
-                heapq.heappush(
-                    deferred_heap,
-                    (
-                        outcome.deferred_until,
-                        idx,
-                        orig_item,
-                        dcount,
-                        outcome.deferred_reason,
-                    ),
-                )
                 return
             error = outcome.error
             meta[idx] = (outcome.attempts, outcome.duration)
@@ -1468,9 +1468,9 @@ def _collected_map(
                 halt.stop(RunStatus.CANCELLED)
                 break
             if not in_flight:
-                if not deferred_heap and not key_queues:
+                if not aq.has_waiting:
                     break
-                if has_in_flight_blocked and keyed is not None:
+                if aq.has_in_flight_blocked and keyed is not None:
                     rem_budget = (
                         max(0.0, deadline - eff_clock.now())
                         if deadline is not None
@@ -1481,11 +1481,11 @@ def _collected_map(
                         break
                     keyed._wait_for_release(rem_budget)
                     continue
-                if next_wake is not None:
-                    if deadline is not None and next_wake > deadline:
+                if aq.next_wake is not None:
+                    if deadline is not None and aq.next_wake > deadline:
                         halt.stop(RunStatus.TIMED_OUT)
                         break
-                    sleep_for = max(0.0, next_wake - eff_clock.now())
+                    sleep_for = max(0.0, aq.next_wake - eff_clock.now())
                     if sleep_for > 0:
                         if eff_clock is _SYSTEM_CLOCK:
                             if run_stop._wait(sleep_for):
@@ -1514,8 +1514,8 @@ def _collected_map(
                 wait_timeout: float | None = None
                 if deadline is not None and eff_clock is _SYSTEM_CLOCK:
                     wait_timeout = max(0.0, deadline - eff_clock.now())
-                if next_wake is not None and eff_clock is _SYSTEM_CLOCK:
-                    wake_in = max(0.0, next_wake - eff_clock.now())
+                if aq.next_wake is not None and eff_clock is _SYSTEM_CLOCK:
+                    wake_in = max(0.0, aq.next_wake - eff_clock.now())
                     wait_timeout = (
                         wake_in if wait_timeout is None else min(wait_timeout, wake_in)
                     )
@@ -1535,7 +1535,7 @@ def _collected_map(
                 if deadline is not None and eff_clock.now() >= deadline:
                     halt.stop(RunStatus.TIMED_OUT)
                     break
-                if next_wake is not None and eff_clock.now() >= next_wake:
+                if aq.next_wake is not None and eff_clock.now() >= aq.next_wake:
                     break
             if event is not None and event[1] >= 0:
                 _consume_completion(event)
@@ -1584,8 +1584,8 @@ def _collected_map(
             failures=failures,
             max_errors=max_errors,
             unresolved=list(in_flight.values()) + unstarted_indices,
-            deferred_heap=deferred_heap,
-            key_queues=key_queues.values(),
+            deferred_heap=aq.deferred_heap,
+            key_queues=aq.key_queues.values(),
         )
     finally:
         if unregister_stop is not None:
