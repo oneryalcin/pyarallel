@@ -470,3 +470,236 @@ class TestKeyedLimiterColdReviewRegressions:
         lim = KeyedLimiter(key=str, rate=1)
         with pytest.raises(TypeError, match="RateLimit"):
             lim.set_rate("a", "10/s")  # type: ignore[arg-type]
+
+    def test_bulkhead_holds_reservation_until_cancelled_worker_finishes(self) -> None:
+        """Early stop must hold Bulkhead slot while a sync worker still runs."""
+        from pyarallel import RunStatus, StopToken
+
+        bh = Bulkhead(1)
+        started = threading.Event()
+        release = threading.Event()
+        active = 0
+        peak = 0
+        lock = threading.Lock()
+
+        def blocker(x: int) -> int:
+            nonlocal active, peak
+            with lock:
+                active += 1
+                peak = max(peak, active)
+            started.set()
+            try:
+                release.wait(timeout=2.0)
+                return x
+            finally:
+                with lock:
+                    active -= 1
+
+        stop = StopToken()
+        res_box: list[Any] = []
+        t1 = threading.Thread(
+            target=lambda: res_box.append(
+                parallel_map(blocker, [1], workers=1, rate_limit=bh, stop=stop)
+            )
+        )
+        t1.start()
+        assert started.wait(timeout=2.0)
+        stop.stop()
+        t1.join(timeout=2.0)
+        assert res_box and res_box[0].status is RunStatus.CANCELLED
+        # Worker 1 is still blocked on `release`, so Bulkhead(1) must still be held.
+        assert bh.in_flight("bulkhead") == 1
+
+        second_started = threading.Event()
+
+        def second_worker(x: int) -> int:
+            nonlocal active, peak
+            with lock:
+                active += 1
+                peak = max(peak, active)
+            second_started.set()
+            with lock:
+                active -= 1
+            return x * 10
+
+        t2 = threading.Thread(
+            target=lambda: parallel_map(second_worker, [2], workers=1, rate_limit=bh)
+        )
+        t2.start()
+        assert not second_started.wait(timeout=0.05)
+        release.set()
+        t2.join(timeout=2.0)
+        assert second_started.is_set()
+        assert peak == 1
+        assert bh.in_flight("bulkhead") == 0
+
+    def test_streaming_bulkhead_holds_reservation_after_early_close(self) -> None:
+        """Closing parallel_iter early must hold Bulkhead slot until worker finishes."""
+        bh = Bulkhead(2)
+        started = threading.Event()
+        release = threading.Event()
+
+        def work(x: int) -> int:
+            if x == 1:
+                started.set()
+                release.wait(timeout=2.0)
+            return x
+
+        it = parallel_iter(work, [0, 1], workers=2, window_size=2, rate_limit=bh)
+        first = next(it)
+        assert first.value == 0
+        assert started.wait(timeout=2.0)
+        it.close()
+        # Item 1 is still blocked on `release`, so its slot must still be held.
+        assert bh.in_flight("bulkhead") == 1
+        release.set()
+        deadline = time.monotonic() + 2.0
+        while bh.in_flight("bulkhead") != 0 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert bh.in_flight("bulkhead") == 0
+
+    def test_breaker_skip_callback_error_does_not_double_release_bulkhead(
+        self,
+    ) -> None:
+        """A raising on_result on a breaker skip must not double-release a slot."""
+        from pyarallel import KeyedBreaker
+
+        bh = Bulkhead(2)
+        breaker = KeyedBreaker(
+            key=lambda x: "hot" if x == 1 else "ok",
+            trip_on=lambda exc: isinstance(exc, RuntimeError),
+            threshold=1,
+            cooldown=60.0,
+        )
+        # Trip the "hot" key before the run starts.
+        breaker._on_exception("hot", RuntimeError("trip"), is_probe=False)
+
+        started = threading.Event()
+        release = threading.Event()
+
+        def work(x: int) -> int:
+            started.set()
+            release.wait(timeout=2.0)
+            return x
+
+        def bad_on_result(r: Any) -> None:
+            if not r.ok:
+                raise KeyError("callback boom")
+
+        # Sync: item 0 holds 1 slot, item 1 is skipped by breaker and raises.
+        with pytest.raises(KeyError, match="callback boom"):
+            parallel_map(
+                work,
+                [0, 1],
+                workers=2,
+                window_size=2,
+                rate_limit=bh,
+                breaker=breaker,
+                on_result=bad_on_result,
+            )
+        assert started.wait(timeout=2.0)
+        # Item 0 is still running — bulkhead must still hold 1 reservation, not 0!
+        assert bh.in_flight("bulkhead") == 1
+        release.set()
+        deadline = time.monotonic() + 2.0
+        while bh.in_flight("bulkhead") != 0 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert bh.in_flight("bulkhead") == 0
+
+        # Async mirror: same invariant when on_result raises on a breaker skip.
+        async def _async_case() -> None:
+            abh = Bulkhead(2)
+            astarted = asyncio.Event()
+            arelease = asyncio.Event()
+
+            async def awork(x: int) -> int:
+                astarted.set()
+                await arelease.wait()
+                return x
+
+            with pytest.raises(KeyError, match="callback boom"):
+                await async_parallel_map(
+                    awork,
+                    [0, 1],
+                    concurrency=2,
+                    window_size=2,
+                    rate_limit=abh,
+                    breaker=breaker,
+                    on_result=bad_on_result,
+                )
+            assert abh.in_flight("bulkhead") == 0
+
+        asyncio.run(_async_case())
+
+    def test_async_bulkhead_holds_reservation_during_cancellation_cleanup(
+        self,
+    ) -> None:
+        """Async cleanup must cancel & await tasks before releasing Bulkhead."""
+        from pyarallel import RunStatus, StopToken
+
+        async def _run() -> None:
+            bh = Bulkhead(1)
+            started = asyncio.Event()
+            cleanup_started = asyncio.Event()
+            cleanup_done = asyncio.Event()
+            observed_in_flight: list[int] = []
+
+            async def work(x: int) -> int:
+                started.set()
+                try:
+                    await asyncio.sleep(10.0)
+                    return x
+                except asyncio.CancelledError:
+                    cleanup_started.set()
+                    await asyncio.sleep(0.03)
+                    observed_in_flight.append(bh.in_flight("bulkhead"))
+                    cleanup_done.set()
+                    raise
+
+            stop = StopToken()
+            task = asyncio.create_task(
+                async_parallel_map(work, [1], concurrency=1, rate_limit=bh, stop=stop)
+            )
+            await started.wait()
+            stop.stop()
+            res = await task
+            assert res.status is RunStatus.CANCELLED
+            assert cleanup_done.is_set()
+            assert observed_in_flight == [1]
+            assert bh.in_flight("bulkhead") == 0
+
+        asyncio.run(_run())
+
+    def test_async_backend_admit_cancellation_rolls_back_reservation(self) -> None:
+        """Cancelling _try_admit_async mid-backend I/O must roll back the grant."""
+        entered = threading.Event()
+        unblock = threading.Event()
+
+        class BlockingBackend:
+            def acquire(self, key: str, spec: RateLimit) -> float:
+                entered.set()
+                unblock.wait(timeout=2.0)
+                return 0.0
+
+            def pause(self, key: str, seconds: float) -> None:
+                pass
+
+        lim = KeyedLimiter(
+            key=lambda x: x,
+            rate=RateLimit(10, "second", burst=2),
+            max_in_flight=1,
+            backend=BlockingBackend(),
+        )
+
+        async def _run() -> None:
+            admit_task = asyncio.create_task(lim._try_admit_async("k"))
+            await asyncio.to_thread(entered.wait, 2.0)
+            admit_task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await admit_task
+            unblock.set()
+            # Wait for the rollback done_callback to release the reservation.
+            await lim._wait_for_release_async(2.0)
+            assert lim.in_flight("k") == 0
+
+        asyncio.run(_run())

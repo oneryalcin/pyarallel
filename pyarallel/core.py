@@ -934,6 +934,33 @@ def parallel_map[T, R](
         ).run()
 
 
+def _release_keyed_on_done(
+    keyed: KeyedLimiter,
+    in_flight: dict[Future[Any], int],
+    keyed_in_flight: dict[int, KeyType],
+) -> None:
+    """Release ``keyed`` slots only once each in-flight worker actually finishes.
+
+    Must be called after ``pool.shutdown(cancel_futures=...)``: cancelled or
+    already-finished futures invoke ``add_done_callback`` synchronously, while
+    still-running background workers keep their reservation until completion so
+    shared ``Bulkhead`` / ``max_in_flight`` caps hold across runs.
+    """
+    for future, idx in list(in_flight.items()):
+        kkey = keyed_in_flight.pop(idx, None)
+        if kkey is not None:
+            future.add_done_callback(
+                functools.partial(_release_keyed_future, keyed, kkey)
+            )
+    keyed._release_all(keyed_in_flight)
+
+
+def _release_keyed_future(
+    keyed: KeyedLimiter, kkey: KeyType, _future: Future[Any]
+) -> None:
+    keyed._release(kkey)
+
+
 class _SyncCollectedRun:
     """Slotted per-run driver for ``parallel_map`` / ``parallel_starmap``.
 
@@ -1221,12 +1248,15 @@ class _SyncCollectedRun:
 
     def _launch_item(self, idx: int, item: Any, kkey: KeyType | None) -> bool:
         """Apply breaker/global-limiter admission and submit *item* to the pool."""
+        keyed_held = self.keyed is not None and kkey is not None
         try:
             if self.breaker is not None:
                 bkey = self.breaker._extract_key(item)
                 allowed, is_probe = self.breaker._admit(bkey)
                 if not allowed:
-                    if self.keyed is not None and kkey is not None:
+                    if keyed_held:
+                        assert self.keyed is not None and kkey is not None
+                        keyed_held = False
                         self.keyed._release(kkey)
                     self.results[idx] = _Failure(
                         Skipped(_format_breaker_reason(bkey), key=bkey)
@@ -1245,7 +1275,9 @@ class _SyncCollectedRun:
                     timeout=budget, stop_wait=self.run_stop._wait
                 ):
                     self._abort_probe(idx)
-                    if self.keyed is not None and kkey is not None:
+                    if keyed_held:
+                        assert self.keyed is not None and kkey is not None
+                        keyed_held = False
                         self.keyed._release(kkey)
                     if self.run_stop.stopped:
                         self.results[idx] = _Failure(
@@ -1261,8 +1293,10 @@ class _SyncCollectedRun:
                         self.halt.stop(RunStatus.TIMED_OUT)
                     return False
             self.item_payloads[idx] = item
-            if self.keyed is not None and kkey is not None:
+            if keyed_held:
+                assert kkey is not None
                 self.keyed_in_flight[idx] = kkey
+                keyed_held = False
             if self.executor == "thread":
                 task_fn = self.task_fn
                 completions = self.completions
@@ -1315,8 +1349,11 @@ class _SyncCollectedRun:
                 future.add_done_callback(_enqueue_done)
             return True
         except BaseException:
-            if self.keyed is not None and kkey is not None:
-                self.keyed_in_flight.pop(idx, None)
+            if (
+                self.keyed is not None
+                and kkey is not None
+                and (keyed_held or self.keyed_in_flight.pop(idx, None) is not None)
+            ):
                 self.keyed._release(kkey)
             raise
 
@@ -1619,8 +1656,6 @@ class _SyncCollectedRun:
     def _cleanup(self) -> None:
         if self.unregister_stop is not None:
             self.unregister_stop()
-        if self.keyed is not None:
-            self.keyed._release_all(self.keyed_in_flight)
         if self.breaker is not None and self.breaker_probe:
             for bkey_p, is_p in list(self.breaker_probe.values()):
                 if is_p:
@@ -1630,9 +1665,13 @@ class _SyncCollectedRun:
         wait_for_pool = (not stopped) or (
             self.drain is not None and not self.in_flight and sys.exc_info()[0] is None
         )
-        self.pool.shutdown(wait=wait_for_pool, cancel_futures=stopped)
-        if self.store is not None:
-            self.store.close()
+        try:
+            self.pool.shutdown(wait=wait_for_pool, cancel_futures=stopped)
+        finally:
+            if self.keyed is not None:
+                _release_keyed_on_done(self.keyed, self.in_flight, self.keyed_in_flight)
+            if self.store is not None:
+                self.store.close()
 
 
 def _sequential_collected_map(
@@ -2634,6 +2673,6 @@ def parallel_iter[T, R](
             else:
                 _admit()
     finally:
-        if keyed is not None:
-            keyed._release_all(keyed_in_flight)
         pool.shutdown(wait=False, cancel_futures=True)
+        if keyed is not None:
+            _release_keyed_on_done(keyed, in_flight, keyed_in_flight)

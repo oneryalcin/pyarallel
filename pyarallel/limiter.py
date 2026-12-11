@@ -787,7 +787,20 @@ class KeyedLimiter:
 
     async def _try_admit_async(self, key: KeyType) -> tuple[bool, float]:
         if self._backend is not None:
-            return await asyncio.to_thread(self._try_admit, key)
+            task = asyncio.create_task(asyncio.to_thread(self._try_admit, key))
+            try:
+                return await asyncio.shield(task)
+            except BaseException:
+                # Caller was cancelled while backend I/O was in flight: if the
+                # worker thread still grants a reservation, roll it back.
+                def _rollback(done: asyncio.Task[tuple[bool, float]]) -> None:
+                    if not done.cancelled() and done.exception() is None:
+                        admitted, _delay = done.result()
+                        if admitted:
+                            self._release(key)
+
+                task.add_done_callback(_rollback)
+                raise
         return self._try_admit(key)
 
     def _release(self, key: KeyType) -> None:

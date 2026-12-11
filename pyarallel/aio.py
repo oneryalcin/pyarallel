@@ -1094,12 +1094,15 @@ class _AsyncCollectedRun:
             drained += 1
 
     def _launch_item(self, idx: int, item: Any, kkey: KeyType | None) -> bool:
+        keyed_held = self.keyed is not None and kkey is not None
         try:
             if self.breaker is not None:
                 bkey = self.breaker._extract_key(item)
                 allowed, is_probe = self.breaker._admit(bkey)
                 if not allowed:
-                    if self.keyed is not None and kkey is not None:
+                    if keyed_held:
+                        assert self.keyed is not None and kkey is not None
+                        keyed_held = False
                         self.keyed._release(kkey)
                     self.results[idx] = _Failure(
                         Skipped(_format_breaker_reason(bkey), key=bkey)
@@ -1109,14 +1112,19 @@ class _AsyncCollectedRun:
                     return False
                 self.breaker_probe[idx] = (bkey, is_probe)
             self.item_payloads[idx] = item
-            if self.keyed is not None and kkey is not None:
+            if keyed_held:
+                assert kkey is not None
                 self.keyed_in_flight[idx] = kkey
+                keyed_held = False
             task = asyncio.create_task(self._run(item, idx, kkey))
             self.in_flight[task] = idx
             return True
         except BaseException:
-            if self.keyed is not None and kkey is not None:
-                self.keyed_in_flight.pop(idx, None)
+            if (
+                self.keyed is not None
+                and kkey is not None
+                and (keyed_held or self.keyed_in_flight.pop(idx, None) is not None)
+            ):
                 self.keyed._release(kkey)
             raise
 
@@ -1368,17 +1376,19 @@ class _AsyncCollectedRun:
         return unstarted_indices
 
     async def _cleanup(self) -> None:
-        if self.keyed is not None:
-            self.keyed._release_all(self.keyed_in_flight)
         if self.breaker is not None and self.breaker_probe:
             for bkey_p, is_p in list(self.breaker_probe.values()):
                 if is_p:
                     self.breaker._on_probe_aborted(bkey_p)
             self.breaker_probe.clear()
-        await _detach_async_stop(self.unregister, self.stop_task)
-        await _cancel_tasks(self.in_flight)
-        if self.store is not None:
-            self.store.close()
+        try:
+            await _detach_async_stop(self.unregister, self.stop_task)
+            await _cancel_tasks(self.in_flight)
+        finally:
+            if self.keyed is not None:
+                self.keyed._release_all(self.keyed_in_flight)
+            if self.store is not None:
+                self.store.close()
 
 
 async def async_parallel_starmap[R](
@@ -1826,8 +1836,8 @@ async def async_parallel_iter[T, R](
             _maybe_start_pull()
     finally:
         await _detach_async_stop(unregister, stop_task)
-        if keyed is not None:
-            keyed._release_all(keyed_in_flight)
         if pull is not None:
             await _cancel_tasks((pull,))
         await _cancel_tasks(in_flight)
+        if keyed is not None:
+            keyed._release_all(keyed_in_flight)
