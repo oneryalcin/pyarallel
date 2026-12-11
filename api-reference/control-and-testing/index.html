@@ -1375,10 +1375,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#checkpoint_info-checkpointinfo" class="md-nav__link">
+  <a href="#checkpointbackend-checkpoint_info-checkpointinfo" class="md-nav__link">
     <span class="md-ellipsis">
       
-        checkpoint_info &amp; CheckpointInfo
+        CheckpointBackend, checkpoint_info, &amp; CheckpointInfo
       
     </span>
   </a>
@@ -1872,10 +1872,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#checkpoint_info-checkpointinfo" class="md-nav__link">
+  <a href="#checkpointbackend-checkpoint_info-checkpointinfo" class="md-nav__link">
     <span class="md-ellipsis">
       
-        checkpoint_info &amp; CheckpointInfo
+        CheckpointBackend, checkpoint_info, &amp; CheckpointInfo
       
     </span>
   </a>
@@ -1978,7 +1978,15 @@
 <li><strong><code>Starved</code></strong>: marks an item that exceeded <code>max_deferrals</code> (default <code>12</code>).</li>
 </ul>
 <hr />
-<h2 id="checkpoint_info-checkpointinfo"><code>checkpoint_info</code> &amp; <code>CheckpointInfo</code><a class="headerlink" href="#checkpoint_info-checkpointinfo" title="Permanent link">&para;</a></h2>
+<h2 id="checkpointbackend-checkpoint_info-checkpointinfo"><code>CheckpointBackend</code>, <code>checkpoint_info</code>, &amp; <code>CheckpointInfo</code><a class="headerlink" href="#checkpointbackend-checkpoint_info-checkpointinfo" title="Permanent link">&para;</a></h2>
+<!-- docs-check: skip -->
+<div class="highlight"><pre><span></span><code><span class="k">class</span><span class="w"> </span><span class="nc">CheckpointBackend</span><span class="p">(</span><span class="n">Protocol</span><span class="p">):</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">open</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">task_signature</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">checkpoint_version</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span> <span class="o">...</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">get</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">key</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">fingerprint</span><span class="p">:</span> <span class="nb">bytes</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">Any</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span><span class="p">:</span> <span class="o">...</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">put</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">key</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">fingerprint</span><span class="p">:</span> <span class="nb">bytes</span><span class="p">,</span> <span class="n">value</span><span class="p">:</span> <span class="n">Any</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span> <span class="o">...</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">close</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span> <span class="o">...</span>
+</code></pre></div>
+<p>Pass any <code>CheckpointBackend</code> implementation to <code>checkpoint=</code> on <code>parallel_map</code> or <code>async_parallel_map</code> to store checkpoints in Postgres, Redis, S3, or an in-memory store instead of a local SQLite file. Pyarallel still computes <code>task_signature</code>, <code>checkpoint_version</code>, encoded keys, duplicate-key checks, and item fingerprints; your backend must fail closed by raising <code>CheckpointError</code> on metadata mismatch or persistence failure.</p>
 <!-- docs-check: skip -->
 <div class="highlight"><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">checkpoint_info</span><span class="p">(</span><span class="n">path</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="n">Path</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">CheckpointInfo</span><span class="p">:</span> <span class="o">...</span>
 
