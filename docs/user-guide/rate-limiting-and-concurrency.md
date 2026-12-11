@@ -29,7 +29,7 @@ result = parallel_map(
 )
 ```
 
-Supported periods: `"second"`, `"minute"`, `"hour"`. When `burst` is omitted, it defaults to `1` (steady admission spacing). Tokens are acquired at **admission** (when an item is submitted to a worker), so if workers queue briefly or an item makes multiple downstream requests, arrivals at the server can show small bursts bounded by `window_size`.
+Supported periods: `"second"`, `"minute"`, `"hour"`, a positive number of seconds (e.g. `RateLimit(600, 300)`), or a `datetime.timedelta` (e.g. `RateLimit(600, timedelta(minutes=5))`). When `burst` is omitted, it defaults to `1` (steady admission spacing, strictly `<= count` per period). Raising `burst` allows an initial burst up to `burst` followed by steady refill (`count / period_seconds`). Tokens are acquired at **admission** (when an item is submitted to a worker), so if workers queue briefly or an item makes multiple downstream requests, arrivals at the server can show small bursts bounded by `window_size`.
 
 ## Sharing a Quota Across Calls (`Limiter`)
 

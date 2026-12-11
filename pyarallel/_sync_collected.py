@@ -401,17 +401,23 @@ class _SyncCollectedRun:
                 task_fn = self.task_fn
                 completions = self.completions
                 halt = self.halt
+                prior = self.aq.defer_attempts.get(idx, 0)
 
                 def _run_and_enqueue(
                     value: Any,
                     item_idx: int = idx,
                     item_kkey: KeyType | None = kkey,
+                    item_prior: int = prior,
                 ) -> _Outcome:
                     try:
                         outcome = (
-                            task_fn(value, keyed_key=item_kkey)
+                            task_fn(
+                                value,
+                                keyed_key=item_kkey,
+                                prior_attempts=item_prior,
+                            )
                             if item_kkey is not None
-                            else task_fn(value)
+                            else task_fn(value, prior_attempts=item_prior)
                         )
                     except BaseException as exc:
                         completions.put(_Completion("payload", idx=item_idx, error=exc))
@@ -989,11 +995,12 @@ class _SequentialCollectedRun:
                 self.halt.stop(RunStatus.CANCELLED)
                 return False
             ctx_token = _CURRENT_RUN.set(self.run_ctx)
+            prior = self.aq.defer_attempts.get(idx, 0)
             try:
                 outcome = (
-                    self.task_fn(item, keyed_key=kkey)
+                    self.task_fn(item, keyed_key=kkey, prior_attempts=prior)
                     if kkey is not None
-                    else self.task_fn(item)
+                    else self.task_fn(item, prior_attempts=prior)
                 )
             finally:
                 _CURRENT_RUN.reset(ctx_token)

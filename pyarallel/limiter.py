@@ -66,9 +66,11 @@ class SqliteLimiterBackend:
 
     Example::
 
+        from datetime import timedelta
+
         backend = SqliteLimiterBackend("quota.db")
         limiter = Limiter(
-            RateLimit(120, "minute"),
+            RateLimit(600, timedelta(minutes=5)),
             backend=backend,
             key="companies-house",
         )

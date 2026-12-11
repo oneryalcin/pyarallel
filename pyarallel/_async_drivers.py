@@ -366,6 +366,7 @@ class _AsyncCollectedRun:
                         stop_event=self.stop_event,
                         keyed_limiter=self.keyed,
                         keyed_key=kkey,
+                        prior_attempts=self.aq.defer_attempts.get(idx, 0),
                     )
                 except _VirtualTimeout:
                     self.halt.stop(RunStatus.TIMED_OUT)
@@ -929,7 +930,12 @@ class _AsyncStreamRun[R]:
         self.fatal_indices: set[int] = set()
         self.fatal_yielded = False
 
-    async def _run_item(self, item: Any, kkey: KeyType | None = None) -> _Outcome:
+    async def _run_item(
+        self,
+        item: Any,
+        kkey: KeyType | None = None,
+        prior_attempts: int = 0,
+    ) -> _Outcome:
         ctx_token = _CURRENT_RUN.set(self.run_ctx)
         try:
             async with self.semaphore:
@@ -948,6 +954,7 @@ class _AsyncStreamRun[R]:
                     stop_event=self.stop_event,
                     keyed_limiter=self.keyed,
                     keyed_key=kkey,
+                    prior_attempts=prior_attempts,
                 )
         finally:
             _CURRENT_RUN.reset(ctx_token)
@@ -956,7 +963,8 @@ class _AsyncStreamRun[R]:
         self.item_payloads[idx] = item
         if self.keyed is not None and kkey is not None:
             self.keyed_in_flight[idx] = kkey
-        self.in_flight[asyncio.create_task(self._run_item(item, kkey))] = idx
+        prior = self.aq.defer_attempts.get(idx, 0)
+        self.in_flight[asyncio.create_task(self._run_item(item, kkey, prior))] = idx
 
     async def _admit_ready(self) -> None:
         self.aq.next_wake = None

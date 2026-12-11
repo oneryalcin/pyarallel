@@ -105,7 +105,9 @@ def _sequential_iter(
             ctx_token = _CURRENT_RUN.set(run_ctx)
             try:
                 outcome = (
-                    task_fn(item, keyed_key=kkey) if kkey is not None else task_fn(item)
+                    task_fn(item, keyed_key=kkey, prior_attempts=prior_attempts)
+                    if kkey is not None
+                    else task_fn(item, prior_attempts=prior_attempts)
                 )
             finally:
                 _CURRENT_RUN.reset(ctx_token)
@@ -279,12 +281,19 @@ class _SyncStreamRun[R]:
         if self.keyed is not None and kkey is not None:
             self.keyed_in_flight[idx] = kkey
         ctx_token = _CURRENT_RUN.set(self.run_ctx)
+        prior = self.aq.defer_attempts.get(idx, 0)
         try:
-            call_fn = (
-                functools.partial(self.task_fn, keyed_key=kkey)
-                if kkey is not None
-                else self.task_fn
-            )
+            call_fn: Callable[..., _Outcome]
+            if kkey is not None and prior:
+                call_fn = functools.partial(
+                    self.task_fn, keyed_key=kkey, prior_attempts=prior
+                )
+            elif kkey is not None:
+                call_fn = functools.partial(self.task_fn, keyed_key=kkey)
+            elif prior:
+                call_fn = functools.partial(self.task_fn, prior_attempts=prior)
+            else:
+                call_fn = self.task_fn
             self.in_flight[_submit_task(self.pool, self.executor, call_fn, item)] = idx
         except BaseException:
             self.item_payloads.pop(idx, None)
