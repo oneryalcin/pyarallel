@@ -235,6 +235,9 @@ class _AdmissionQueue:
     __slots__ = (
         "deferred_heap",
         "key_queues",
+        "breaker_waiters",
+        "ready_breaker",
+        "breaker_wait_count",
         "buffered_count",
         "defer_counts",
         "defer_attempts",
@@ -245,6 +248,9 @@ class _AdmissionQueue:
     def __init__(self) -> None:
         self.deferred_heap: list[tuple[float, int, Any, int, str]] = []
         self.key_queues: OrderedDict[Any, deque[tuple[int, Any]]] = OrderedDict()
+        self.breaker_waiters: dict[Any, deque[tuple[int, Any]]] = {}
+        self.ready_breaker: deque[tuple[int, Any]] = deque()
+        self.breaker_wait_count = 0
         self.buffered_count = 0
         self.defer_counts: dict[int, int] = {}
         self.defer_attempts: dict[int, int] = {}
@@ -253,7 +259,34 @@ class _AdmissionQueue:
 
     @property
     def has_waiting(self) -> bool:
-        return bool(self.deferred_heap or self.key_queues)
+        return bool(
+            self.deferred_heap
+            or self.key_queues
+            or self.breaker_waiters
+            or self.ready_breaker
+        )
+
+    @property
+    def deferred_count(self) -> int:
+        return (
+            len(self.deferred_heap) + self.breaker_wait_count + len(self.ready_breaker)
+        )
+
+    def enqueue_breaker_wait(self, bkey: Any, idx: int, item: Any) -> None:
+        """Park *(idx, item)* while an in-flight half-open probe runs for *bkey*."""
+        self.breaker_waiters.setdefault(bkey, deque()).append((idx, item))
+        self.breaker_wait_count += 1
+
+    def release_breaker_waiters(self, bkey: Any) -> None:
+        """Move all probe waiters for *bkey* to the ready queue."""
+        waiters = self.breaker_waiters.pop(bkey, None)
+        if waiters:
+            self.breaker_wait_count -= len(waiters)
+            self.ready_breaker.extend(waiters)
+
+    def pop_ready_breaker(self) -> tuple[int, Any] | None:
+        """Pop the next probe-woken ``(idx, item)`` if any."""
+        return self.ready_breaker.popleft() if self.ready_breaker else None
 
     def pop_ready(self, now: float) -> tuple[int, Any] | None:
         """Pop the earliest ready deferred ``(idx, item)`` at or before *now*."""
@@ -331,6 +364,9 @@ def _fill_collected_aftermath(
     deferred_heap: Iterable[tuple[float, int, Any, int, str]],
     key_queues: Iterable[Iterable[tuple[int, Any]]],
     defer_attempts: dict[int, int] | None = None,
+    breaker_waiters: dict[Any, deque[tuple[int, Any]]] | None = None,
+    ready_breaker: Iterable[tuple[int, Any]] | None = None,
+    now: float = 0.0,
 ) -> None:
     """Populate unresolved, deferred, and unseen sized slots after a run ends.
 
@@ -342,7 +378,23 @@ def _fill_collected_aftermath(
             results[d_idx] = _Failure(Deferred(d_until, d_reason))
             if defer_attempts and d_idx in defer_attempts:
                 meta[d_idx] = (defer_attempts[d_idx], meta[d_idx][1])
+    if breaker_waiters:
+        for bkey, waiters in breaker_waiters.items():
+            label = (
+                bkey.decode("utf-8", errors="replace")
+                if isinstance(bkey, bytes)
+                else str(bkey)
+            )
+            reason = f"breaker:{label}"
+            for w_idx, _w_item in waiters:
+                if results[w_idx] is _PENDING:
+                    results[w_idx] = _Failure(Deferred(now, reason))
+                    if defer_attempts and w_idx in defer_attempts:
+                        meta[w_idx] = (defer_attempts[w_idx], meta[w_idx][1])
     all_unresolved = list(unresolved)
+    if ready_breaker:
+        for r_idx, _r_item in ready_breaker:
+            all_unresolved.append(r_idx)
     for q in key_queues:
         for q_idx, _q_item in q:
             all_unresolved.append(q_idx)

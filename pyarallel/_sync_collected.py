@@ -90,6 +90,7 @@ class _SyncCollectedRun:
         "keys",
         "in_flight",
         "breaker_probe",
+        "probing_keys",
         "keyed_in_flight",
         "aq",
         "max_buffered",
@@ -191,6 +192,7 @@ class _SyncCollectedRun:
         self.keys: list[str | int | bytes | None] = []
         self.in_flight: dict[Future[_Outcome], int] = {}
         self.breaker_probe: dict[int, tuple[str | int | bytes, bool]] = {}
+        self.probing_keys: set[KeyType] = set()
         self.keyed_in_flight: dict[int, KeyType] = {}
         self.aq = _AdmissionQueue()
         self.max_buffered = max(self.window * 64, 4096)
@@ -241,7 +243,7 @@ class _SyncCollectedRun:
                     self.halt.stop(RunStatus.TIMED_OUT)
                     break
                 while not self.halt.stopped and len(self.in_flight) < self.window:
-                    can_pull = len(self.aq.deferred_heap) < self.max_deferred
+                    can_pull = self.aq.deferred_count < self.max_deferred
                     if not can_pull and not self.aq.has_waiting:
                         break
                     if not self._submit_next(allow_pull=can_pull):
@@ -278,6 +280,9 @@ class _SyncCollectedRun:
                 deferred_heap=self.aq.deferred_heap,
                 key_queues=self.aq.key_queues.values(),
                 defer_attempts=self.aq.defer_attempts,
+                breaker_waiters=self.aq.breaker_waiters,
+                ready_breaker=self.aq.ready_breaker,
+                now=self.eff_clock.now(),
             )
         finally:
             self._cleanup()
@@ -333,11 +338,17 @@ class _SyncCollectedRun:
         else:
             self._absorb_payload(outcome, None, idx)
 
+    def _release_probe(self, bkey: KeyType, *, is_probe: bool) -> None:
+        if is_probe:
+            self.probing_keys.discard(bkey)
+            self.aq.release_breaker_waiters(bkey)
+
     def _abort_probe(self, idx: int) -> None:
         if self.breaker is not None and idx in self.breaker_probe:
             bkey_p, is_p = self.breaker_probe.pop(idx)
             if is_p:
                 self.breaker._on_probe_aborted(bkey_p)
+                self._release_probe(bkey_p, is_probe=True)
 
     def _drain_completions(self) -> int:
         drained = 0
@@ -367,25 +378,60 @@ class _SyncCollectedRun:
             self._abort_backend(exc, idx)
             return None
 
+    def _handle_breaker_reject(
+        self, idx: int, item: Any, bkey: KeyType, defer_until: float | None
+    ) -> None:
+        if defer_until is not None:
+            if math.isinf(defer_until):
+                if bkey in self.probing_keys:
+                    self.aq.enqueue_breaker_wait(bkey, idx, item)
+                    return
+                assert self.breaker is not None
+                defer_until = self.breaker._probe_poll_until()
+            starved = self.aq.record_defer(
+                idx,
+                item,
+                defer_until,
+                _format_breaker_reason(bkey),
+                self.max_deferrals,
+            )
+            if starved is None:
+                return
+            self.meta[idx] = (self.aq.take_attempts(idx), 0.0)
+            self.results[idx] = _Failure(starved)
+            self.failures += 1
+            if self.max_errors is not None and self.failures >= self.max_errors:
+                self.halt.stop(
+                    RunStatus.ABORTED,
+                    message=(
+                        f"aborted after {self.failures} failures "
+                        f"(max_errors={self.max_errors})"
+                    ),
+                )
+        else:
+            self.results[idx] = _Failure(
+                Skipped(_format_breaker_reason(bkey), key=bkey)
+            )
+        self.completions.put(_Completion("inline", idx=idx))
+        self._drain_completions()
+
     def _launch_item(self, idx: int, item: Any, kkey: KeyType | None) -> bool:
         """Apply breaker/global-limiter admission and submit *item* to the pool."""
         keyed_held = self.keyed is not None and kkey is not None
         try:
             if self.breaker is not None:
                 bkey = self.breaker._extract_key(item)
-                allowed, is_probe = self.breaker._admit(bkey)
+                allowed, is_probe, defer_until = self.breaker._admit_checked(bkey)
                 if not allowed:
                     if keyed_held:
                         assert self.keyed is not None and kkey is not None
                         keyed_held = False
                         self.keyed._release(kkey)
-                    self.results[idx] = _Failure(
-                        Skipped(_format_breaker_reason(bkey), key=bkey)
-                    )
-                    self.completions.put(_Completion("inline", idx=idx))
-                    self._drain_completions()
+                    self._handle_breaker_reject(idx, item, bkey, defer_until)
                     return False
                 self.breaker_probe[idx] = (bkey, is_probe)
+                if is_probe:
+                    self.probing_keys.add(bkey)
             if self.bucket is not None:
                 budget = (
                     max(0.0, self.deadline - self.eff_clock.now())
@@ -524,9 +570,11 @@ class _SyncCollectedRun:
             self.halt.stop(RunStatus.TIMED_OUT)
             return False
 
-        # 1. Re-admit ready deferred items first.
+        # 1. Re-admit probe-woken and ready deferred items first.
         now = self.eff_clock.now()
-        while (ready := self.aq.pop_ready(now)) is not None:
+        while (
+            ready := self.aq.pop_ready_breaker() or self.aq.pop_ready(now)
+        ) is not None:
             d_idx, d_item = ready
             if self.keyed is not None:
                 kkey = self.keyed._extract_key(d_item)
@@ -574,6 +622,7 @@ class _SyncCollectedRun:
         while (
             allow_pull
             and not self.source_exhausted
+            and self.aq.deferred_count < self.max_deferred
             and (self.keyed is None or self.aq.buffered_count < self.max_buffered)
         ):
             if self.run_stop.stopped:
@@ -725,6 +774,7 @@ class _SyncCollectedRun:
                         is_probe=is_p,
                         refused=outcome.refused if outcome is not None else False,
                     )
+                    self._release_probe(bkey_p, is_probe=is_p)
                 self.results[idx] = _Failure(error)
                 self.failures += 1
                 if self.max_errors is not None and self.failures >= self.max_errors:
@@ -740,6 +790,7 @@ class _SyncCollectedRun:
             if self.breaker is not None and idx in self.breaker_probe:
                 bkey_p, is_p = self.breaker_probe.pop(idx)
                 self.breaker._on_success(bkey_p, is_probe=is_p)
+                self._release_probe(bkey_p, is_probe=is_p)
             self.results[idx] = outcome.value
             if self.store is not None:
                 self.store.put(idx, self.results[idx])
@@ -990,25 +1041,55 @@ class _SequentialCollectedRun:
         seq_bkey: str | int | bytes | None = None
         seq_is_probe = False
         probe_active = False
+        keyed_held = self.keyed is not None and kkey is not None
         try:
             if self.breaker is not None:
                 seq_bkey = self.breaker._extract_key(item)
-                allowed, seq_is_probe = self.breaker._admit(seq_bkey)
+                allowed, seq_is_probe, defer_until = self.breaker._admit_checked(
+                    seq_bkey
+                )
                 if not allowed:
-                    self.results[idx] = _Failure(
-                        Skipped(_format_breaker_reason(seq_bkey), key=seq_bkey)
-                    )
+                    if keyed_held:
+                        assert self.keyed is not None and kkey is not None
+                        keyed_held = False
+                        self.keyed._release(kkey)
+                    if defer_until is not None:
+                        if math.isinf(defer_until):
+                            defer_until = self.breaker._probe_poll_until()
+                        starved = self.aq.record_defer(
+                            idx,
+                            item,
+                            defer_until,
+                            _format_breaker_reason(seq_bkey),
+                            self.max_deferrals,
+                        )
+                        if starved is None:
+                            return True
+                        self.meta[idx] = (self.aq.take_attempts(idx), 0.0)
+                        self.results[idx] = _Failure(starved)
+                        self.failures += 1
+                    else:
+                        self.results[idx] = _Failure(
+                            Skipped(_format_breaker_reason(seq_bkey), key=seq_bkey)
+                        )
                     self.completed += 1
                     if self.on_result:
                         self.on_result(
                             _stored_item_result(
-                                idx, self.results[idx], 0, 0.0, key=self.keys[idx]
+                                idx,
+                                self.results[idx],
+                                self.meta[idx][0],
+                                0.0,
+                                key=self.keys[idx],
                             )
                         )
                     if self.on_progress:
                         self.on_progress(
                             self.completed, _progress_total(self.total, self.results)
                         )
+                    if self.max_errors is not None and self.failures >= self.max_errors:
+                        self.halt.stop(RunStatus.ABORTED)
+                        return False
                     return True
             probe_active = self.breaker is not None and seq_is_probe
             if self.bucket is not None:
@@ -1103,7 +1184,8 @@ class _SequentialCollectedRun:
                     if self.store is not None:
                         self.store.put(idx, self.results[idx])
         finally:
-            if self.keyed is not None and kkey is not None:
+            if keyed_held:
+                assert self.keyed is not None and kkey is not None
                 self.keyed._release(kkey)
             if probe_active and self.breaker is not None and seq_bkey is not None:
                 self.breaker._on_probe_aborted(seq_bkey)
@@ -1332,6 +1414,9 @@ class _SequentialCollectedRun:
                 deferred_heap=self.aq.deferred_heap,
                 key_queues=self.aq.key_queues.values(),
                 defer_attempts=self.aq.defer_attempts,
+                breaker_waiters=self.aq.breaker_waiters,
+                ready_breaker=self.aq.ready_breaker,
+                now=self.eff_clock.now(),
             )
         finally:
             if self.store is not None:

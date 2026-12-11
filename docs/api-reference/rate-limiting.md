@@ -148,6 +148,7 @@ class KeyedBreaker:
         threshold: int = 2,
         within: float = 600.0,
         cooldown: float | None = 3600.0,
+        on_open: Literal["skip", "defer"] = "skip",
         max_keys: int = 10_000,
         clock: Clock | None = None,
     ) -> None: ...
@@ -162,7 +163,9 @@ Per-target refusal circuit breaker for `parallel_map`, `parallel_starmap`, `asyn
 | `threshold` | `int = 2` | Refusals required within `within` seconds to trip the key |
 | `within` | `float = 600.0` | Sliding window in seconds for counting refusals |
 | `cooldown` | `float \| None = 3600.0` | Seconds before admitting 1 half-open probe (`None` stays open until `.reset()`) |
+| `on_open` | `"skip" \| "defer" = "skip"` | `"skip"` marks open-key items `Skipped`; `"defer"` parks them in the deferred heap until cooldown/probe resolves (requires finite `cooldown=`) |
 | `max_keys` | `int = 10_000` | LRU cap on tracked keys |
 | `clock` | `Clock \| None` | Optional virtual clock (`FakeClock`) |
-| `.is_open(key)` | `(KeyType) -> bool` | `True` if `key`'s circuit is currently open |
+| `.state(key)` | `(KeyType) -> "closed" \| "open" \| "half_open"` | Exact circuit state for `key` |
+| `.is_open(key)` | `(KeyType) -> bool` | `True` only while `state(key) == "open"` (cooldown has not elapsed) |
 | `.reset(key=None)` | `(KeyType \| None = None) -> None` | Close circuit for `key` (or all keys when `key is None`) |

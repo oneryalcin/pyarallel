@@ -28,9 +28,10 @@ ItemResult (class)(index: 'int', value: 'R | None | object' = <sentinel>, error:
   ItemResult.key (attribute)
   ItemResult.ok (property)
   ItemResult.value (attribute)
-KeyedBreaker (class)(*, key: 'Callable[[Any], KeyType]', trip_on: 'Callable[[Exception], bool]', threshold: 'int' = 2, within: 'float' = 600.0, cooldown: 'float | None' = 3600.0, max_keys: 'int' = 10000, clock: 'Clock | None' = None) -> 'None'
+KeyedBreaker (class)(*, key: 'Callable[[Any], KeyType]', trip_on: 'Callable[[Exception], bool]', threshold: 'int' = 2, within: 'float' = 600.0, cooldown: 'float | None' = 3600.0, on_open: 'BreakerOpenAction' = 'skip', max_keys: 'int' = 10000, clock: 'Clock | None' = None) -> 'None'
   KeyedBreaker.is_open(self, key: 'KeyType') -> 'bool'
   KeyedBreaker.reset(self, key: 'KeyType | None' = None) -> 'None'
+  KeyedBreaker.state(self, key: 'KeyType') -> 'BreakerState'
 KeyedLimiter (class)(*, key: 'Callable[[Any], KeyType]', rate: 'RateLimit | float | None' = None, max_in_flight: 'int | None' = None, max_keys: 'int' = 10000, backend: 'LimiterBackend | None' = None, clock: 'Clock | None' = None) -> 'None'
   KeyedLimiter.in_flight(self, key: 'KeyType') -> 'int'
   KeyedLimiter.pause(self, key: 'KeyType', seconds: 'float') -> 'None'

@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import threading
+import time
 from collections import Counter
+from typing import Any
 
 import pytest
 
@@ -378,3 +381,374 @@ class TestKeyedBreaker:
         )
         assert r_async.ok_values() == ["a:0"]
         assert isinstance(r_async.item_results()[1].error, Skipped)
+
+
+class TestKeyedBreakerDeferModeAndState:
+    def test_on_open_validation_and_state_transitions(self) -> None:
+        from pyarallel.testing import FakeClock
+
+        with pytest.raises(ValueError, match="on_open"):
+            KeyedBreaker(
+                key=lambda x: "k",
+                trip_on=lambda e: isinstance(e, _RefusedError),
+                on_open="retry",  # type: ignore[arg-type]
+            )
+        with pytest.raises(ValueError, match="cooldown"):
+            KeyedBreaker(
+                key=lambda x: "k",
+                trip_on=lambda e: isinstance(e, _RefusedError),
+                cooldown=None,
+                on_open="defer",
+            )
+
+        clock = FakeClock()
+        b = KeyedBreaker(
+            key=lambda x: "k",
+            trip_on=lambda e: isinstance(e, _RefusedError),
+            threshold=1,
+            cooldown=10.0,
+            on_open="defer",
+            clock=clock,
+        )
+        assert b.state("k") == "closed"
+        assert b.is_open("k") is False
+        b._on_exception("k", _RefusedError("403"), is_probe=False)
+        assert b.state("k") == "open"
+        assert b.is_open("k") is True
+        clock.advance(10.0)
+        assert b.state("k") == "half_open"
+        assert b.is_open("k") is False
+
+    @pytest.mark.parametrize("sequential", [True, False])
+    def test_on_open_defer_recovers_remaining_items_within_one_run(
+        self, sequential: bool
+    ) -> None:
+        """#103: after cooldown + successful half-open probe, deferred items succeed."""
+        from pyarallel.testing import FakeClock
+
+        clock = FakeClock()
+        breaker = KeyedBreaker(
+            key=lambda x: x[0],
+            trip_on=lambda e: isinstance(e, _RefusedError),
+            threshold=2,
+            within=60.0,
+            cooldown=10.0,
+            on_open="defer",
+            clock=clock,
+        )
+        # Target "bad" refuses for t < 10.0, then recovers at t >= 10.0!
+        items = [("bad", i) for i in range(10)] + [("good", i) for i in range(3)]
+
+        def work(item: tuple[str, int]) -> str:
+            host, i = item
+            if host == "bad" and clock.now() < 10.0:
+                raise _RefusedError("403")
+            return f"{host}:{i}"
+
+        res = parallel_map(
+            work,
+            items,
+            workers=1,
+            window_size=1,
+            breaker=breaker,
+            clock=clock,
+            sequential=sequential,
+        )
+        # Zero items Skipped; only the initial 2 refusals failed, all remaining
+        # 8 "bad" items + 3 "good" items succeeded after recovery!
+        assert res.skipped() == []
+        assert len(res.failures()) == 2
+        assert len(res.ok_values()) == 11
+        assert breaker.state("bad") == "closed"
+
+    async def test_async_on_open_defer_recovers_and_timeout_reports_deferred(
+        self,
+    ) -> None:
+        from pyarallel import RunStatus, Starved
+        from pyarallel.testing import FakeClock
+
+        clock = FakeClock()
+        breaker = KeyedBreaker(
+            key=lambda x: x[0],
+            trip_on=lambda e: isinstance(e, _RefusedError),
+            threshold=1,
+            cooldown=5.0,
+            on_open="defer",
+            clock=clock,
+        )
+
+        async def work(item: tuple[str, int]) -> str:
+            host, i = item
+            if host == "bad" and clock.now() < 5.0:
+                raise _RefusedError("403")
+            return f"{host}:{i}"
+
+        res = await async_parallel_map(
+            work,
+            [("bad", i) for i in range(5)],
+            concurrency=1,
+            window_size=1,
+            breaker=breaker,
+            clock=clock,
+        )
+        assert res.skipped() == []
+        assert len(res.failures()) == 1
+        assert len(res.ok_values()) == 4
+        assert breaker.state("bad") == "closed"
+
+        # If target never recovers before timeout, parked items report Deferred.
+        tclock = FakeClock()
+        tbreaker = KeyedBreaker(
+            key=lambda x: "bad",
+            trip_on=lambda e: isinstance(e, _RefusedError),
+            threshold=1,
+            cooldown=100.0,
+            on_open="defer",
+            clock=tclock,
+        )
+
+        async def always_refuse(x: int) -> int:
+            raise _RefusedError("403")
+
+        tres = await async_parallel_map(
+            always_refuse,
+            [0, 1, 2],
+            concurrency=1,
+            breaker=tbreaker,
+            timeout=1.0,
+            clock=tclock,
+        )
+        assert tres.status is RunStatus.TIMED_OUT
+        assert len(tres.deferred()) >= 1
+
+        # If target never recovers across max_deferrals, items become Starved.
+        sclock = FakeClock()
+        sbreaker = KeyedBreaker(
+            key=lambda x: "bad",
+            trip_on=lambda e: isinstance(e, _RefusedError),
+            threshold=1,
+            cooldown=1.0,
+            on_open="defer",
+            clock=sclock,
+        )
+        sres = await async_parallel_map(
+            always_refuse,
+            [0, 1, 2],
+            concurrency=1,
+            window_size=1,
+            breaker=sbreaker,
+            max_deferrals=1,
+            clock=sclock,
+        )
+        assert any(isinstance(err, Starved) for _, err in sres.failures())
+
+    def test_on_open_defer_probe_waiters_do_not_starve_or_false_timeout(self) -> None:
+        """Regression: probe waiters do not burn max_deferrals or false-timeout."""
+        clock = FakeClock()
+        breaker = KeyedBreaker(
+            key=lambda x: "bad",
+            trip_on=lambda e: isinstance(e, _RefusedError),
+            threshold=1,
+            cooldown=10.0,
+            on_open="defer",
+            clock=clock,
+        )
+        # Trip circuit at t=0, advance to t=10.0 so next item is a half-open probe.
+        breaker._on_exception("bad", _RefusedError("403"), is_probe=False)
+        clock.advance(10.0)
+
+        probe_started = threading.Event()
+        release_probe = threading.Event()
+
+        def work(i: int) -> int:
+            if i == 0:
+                probe_started.set()
+                release_probe.wait(timeout=2.0)
+            return i * 10
+
+        # Release the probe shortly after it starts; siblings wait in breaker_waiters
+        # and must NOT burn max_deferrals=1 or hit the 0.1s virtual timeout.
+        def releaser() -> None:
+            probe_started.wait(timeout=2.0)
+            time.sleep(0.03)
+            release_probe.set()
+
+        t = threading.Thread(target=releaser, daemon=True)
+        t.start()
+        try:
+            res = parallel_map(
+                work,
+                [0, 1, 2, 3],
+                workers=4,
+                window_size=4,
+                breaker=breaker,
+                max_deferrals=1,
+                timeout=0.1,
+                clock=clock,
+            )
+        finally:
+            t.join(timeout=2.0)
+
+        assert res.status is RunStatus.COMPLETED
+        assert res.values() == [0, 10, 20, 30]
+        assert breaker.state("bad") == "closed"
+
+    async def test_async_on_open_defer_probe_waiters_do_not_starve_or_false_timeout(
+        self,
+    ) -> None:
+        clock = FakeClock()
+        breaker = KeyedBreaker(
+            key=lambda x: "bad",
+            trip_on=lambda e: isinstance(e, _RefusedError),
+            threshold=1,
+            cooldown=10.0,
+            on_open="defer",
+            clock=clock,
+        )
+        breaker._on_exception("bad", _RefusedError("403"), is_probe=False)
+        clock.advance(10.0)
+
+        async def work(i: int) -> int:
+            if i == 0:
+                await asyncio.sleep(0.02)
+            return i * 10
+
+        res = await async_parallel_map(
+            work,
+            [0, 1, 2, 3],
+            concurrency=4,
+            window_size=4,
+            breaker=breaker,
+            max_deferrals=1,
+            timeout=0.1,
+            clock=clock,
+        )
+        assert res.status is RunStatus.COMPLETED
+        assert res.values() == [0, 10, 20, 30]
+        assert breaker.state("bad") == "closed"
+
+    def test_on_open_defer_bounds_lazy_source_by_max_deferred_sync(self) -> None:
+        """Regression: open breaker in _submit_next must respect max_deferred cap."""
+        clock = FakeClock()
+        breaker = KeyedBreaker(
+            key=lambda x: "bad",
+            trip_on=lambda e: isinstance(e, _RefusedError),
+            threshold=1,
+            cooldown=100.0,
+            on_open="defer",
+            clock=clock,
+        )
+        breaker._on_exception("bad", _RefusedError("403"), is_probe=False)
+        pulled = 0
+
+        def gen() -> Any:
+            nonlocal pulled
+            for i in range(500):
+                pulled += 1
+                yield i
+
+        res = parallel_map(
+            lambda x: x,
+            gen(),
+            workers=2,
+            window_size=2,
+            breaker=breaker,
+            timeout=1.0,
+            clock=clock,
+        )
+        assert res.status is RunStatus.TIMED_OUT
+        assert pulled <= 66  # max_deferred = max(2 * 16, 64) = 64
+
+    async def test_on_open_defer_bounds_lazy_source_by_max_deferred_async(
+        self,
+    ) -> None:
+        clock = FakeClock()
+        breaker = KeyedBreaker(
+            key=lambda x: "bad",
+            trip_on=lambda e: isinstance(e, _RefusedError),
+            threshold=1,
+            cooldown=100.0,
+            on_open="defer",
+            clock=clock,
+        )
+        breaker._on_exception("bad", _RefusedError("403"), is_probe=False)
+        pulled = 0
+
+        def gen() -> Any:
+            nonlocal pulled
+            for i in range(500):
+                pulled += 1
+                yield i
+
+        async def noop(x: int) -> int:
+            return x
+
+        res = await async_parallel_map(
+            noop,
+            gen(),
+            concurrency=2,
+            window_size=2,
+            breaker=breaker,
+            timeout=1.0,
+            clock=clock,
+        )
+        assert res.status is RunStatus.TIMED_OUT
+        assert pulled <= 66
+
+    async def test_on_open_defer_rejects_implicit_clock_mismatch(self) -> None:
+        """Regression: custom breaker clock with clock=None fails fast."""
+        breaker = KeyedBreaker(
+            key=lambda x: "bad",
+            trip_on=lambda e: isinstance(e, _RefusedError),
+            threshold=1,
+            cooldown=5.0,
+            on_open="defer",
+            clock=FakeClock(),
+        )
+        with pytest.raises(ValueError, match="custom clock"):
+            parallel_map(lambda x: x, [1], workers=1, breaker=breaker)
+
+        async def noop(x: int) -> int:
+            return x
+
+        with pytest.raises(ValueError, match="custom clock"):
+            await async_parallel_map(noop, [1], concurrency=1, breaker=breaker)
+
+    def test_sequential_on_result_releases_keyed_slot_before_callback(self) -> None:
+        """Regression: sequential breaker reject releases slot before on_result."""
+        from pyarallel import KeyedLimiter
+
+        limiter = KeyedLimiter(key=lambda x: "k", max_in_flight=1)
+        breaker = KeyedBreaker(
+            key=lambda x: "k",
+            trip_on=lambda e: isinstance(e, _RefusedError),
+            threshold=1,
+            cooldown=60.0,
+            on_open="skip",
+        )
+        breaker._on_exception("k", _RefusedError("403"), is_probe=False)
+        admitted_in_cb: list[bool] = []
+
+        def on_res(_ir: Any) -> None:
+            adm, _delay = limiter._try_admit("k")
+            admitted_in_cb.append(adm)
+            if adm:
+                limiter._release("k")
+
+        res = parallel_map(
+            lambda x: x,
+            [1],
+            sequential=True,
+            rate_limit=limiter,
+            breaker=breaker,
+            on_result=on_res,
+        )
+        assert len(res.skipped()) == 1
+        assert admitted_in_cb == [True]
+
+    def test_state_and_is_open_reject_invalid_keys(self) -> None:
+        breaker = KeyedBreaker(key=str, trip_on=lambda _: True)
+        with pytest.raises(TypeError, match="str, int, or bytes"):
+            breaker.state(True)  # type: ignore[arg-type]
+        with pytest.raises(TypeError, match="str, int, or bytes"):
+            breaker.is_open(True)  # type: ignore[arg-type]
