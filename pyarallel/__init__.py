@@ -6,7 +6,12 @@ from .aio import (
     async_parallel_starmap,
 )
 from .breaker import KeyedBreaker
-from .checkpoint import CheckpointError, CheckpointInfo, checkpoint_info
+from .checkpoint import (
+    CheckpointBackend,
+    CheckpointError,
+    CheckpointInfo,
+    checkpoint_info,
+)
 from .clock import Clock
 from .context import RunContext, current_run
 from .core import (
@@ -59,6 +64,7 @@ __all__ = [
     "Starved",
     "RunStatus",
     "StopToken",
+    "CheckpointBackend",
     "CheckpointError",
     "CheckpointInfo",
     "checkpoint_info",

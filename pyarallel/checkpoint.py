@@ -41,11 +41,12 @@ import os
 import pickle
 import sqlite3
 import stat
+import sys
 import types
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Protocol, cast, runtime_checkable
 
 
 def _create_secure(path: str | Path) -> None:
@@ -95,6 +96,43 @@ class CheckpointError(RuntimeError):
     persisted (the checkpoint contract would silently break, so the run
     stops loudly instead).
     """
+
+
+@runtime_checkable
+class CheckpointBackend(Protocol):
+    """Pluggable storage protocol for ``checkpoint=`` (Postgres, Redis, S3, …).
+
+    Pyarallel handles function-identity hashing (``task_signature``),
+    ``checkpoint_version`` encoding, row-key encoding, duplicate-key
+    detection, and item fingerprinting. A custom backend binds/verifies
+    metadata in ``open()`` and stores/retrieves values per
+    ``(key, fingerprint)``.
+
+    Fail-closed contract: ``open()`` must raise ``CheckpointError`` when an
+    existing store's ``task_signature`` or ``checkpoint_version`` does not
+    match, and ``put()`` must raise ``CheckpointError`` if persistence fails.
+    """
+
+    def open(self, task_signature: str, checkpoint_version: str | None) -> None:
+        """Bind or verify the run's ``task_signature`` and ``checkpoint_version``.
+
+        Must be synchronous and fail closed (raise ``CheckpointError``) on
+        metadata mismatch; if ``open()`` fails, the backend is responsible for
+        cleaning up any resources it partially acquired.
+        """
+        ...
+
+    def get(self, key: str, fingerprint: bytes) -> tuple[Any] | None:
+        """Return ``(value,)`` for a matching ``(key, fingerprint)``, else ``None``."""
+        ...
+
+    def put(self, key: str, fingerprint: bytes, value: Any) -> None:
+        """Persist *value* for ``(key, fingerprint)``."""
+        ...
+
+    def close(self) -> None:
+        """Release per-run resources (or no-op for caller-owned shared clients)."""
+        ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -409,7 +447,7 @@ class _RunCheckpoint:
 
     def __init__(
         self,
-        store: _CheckpointStore,
+        store: _CheckpointStore | CheckpointBackend,
         key_fn: Callable[[Any], str | int | bytes] | None,
     ) -> None:
         self._store = store
@@ -442,17 +480,49 @@ class _RunCheckpoint:
                 )
             self._seen.add(key)
         fingerprint = _CheckpointStore.fingerprint(item)
-        cached = self._store.get(key, fingerprint)
+        try:
+            cached = self._store.get(key, fingerprint)
+        except CheckpointError:
+            raise
+        except Exception as exc:
+            raise CheckpointError(
+                f"Checkpoint backend failed to read row {key!r}: {exc}"
+            ) from exc
+        _reject_awaitable_result("get", cached)
+        if cached is not None and not (isinstance(cached, tuple) and len(cached) == 1):
+            raise CheckpointError(
+                f"Checkpoint backend get({key!r}) must return a 1-tuple (value,) or "
+                f"None, got {type(cached).__name__}"
+            )
         if cached is None:
             self._rows[idx] = (key, fingerprint)
         return cached, raw_key
 
     def put(self, idx: int, value: Any) -> None:
         key, fingerprint = self._rows.pop(idx)
-        self._store.put(key, fingerprint, value)
+        try:
+            res = cast(Any, self._store.put)(key, fingerprint, value)
+        except CheckpointError:
+            raise
+        except Exception as exc:
+            raise CheckpointError(
+                f"Failed to checkpoint result for row {key!r}: {exc}"
+            ) from exc
+        _reject_awaitable_result("put", res)
 
     def close(self) -> None:
-        self._store.close()
+        active_exc = sys.exc_info()[0] is not None
+        try:
+            res = cast(Any, self._store.close)()
+            _reject_awaitable_result("close", res)
+        except CheckpointError:
+            if not active_exc:
+                raise
+        except Exception as exc:
+            if not active_exc:
+                raise CheckpointError(
+                    f"Checkpoint backend failed to close: {exc}"
+                ) from exc
 
 
 _VERSION_TYPES = (str, int, bytes)
@@ -636,14 +706,51 @@ def checkpoint_info(path: str | Path) -> CheckpointInfo:
                     ) from exc
 
 
+def _reject_awaitable_result(method_name: str, value: Any) -> None:
+    if inspect.isawaitable(value):
+        if inspect.iscoroutine(value):
+            value.close()
+        raise CheckpointError(
+            f"CheckpointBackend.{method_name}() must be synchronous, not async "
+            f"(returned {type(value).__name__})"
+        )
+
+
+def _validate_sync_backend(backend: CheckpointBackend) -> None:
+    for method_name in ("open", "get", "put", "close"):
+        method = getattr(backend, method_name, None)
+        if inspect.iscoroutinefunction(method):
+            raise CheckpointError(
+                f"CheckpointBackend.{method_name}() must be synchronous, "
+                "not an async def coroutine function"
+            )
+
+
 def _open_checkpoint(
-    path: str | Path,
+    path: str | Path | CheckpointBackend,
     fn: Any,
     key_fn: Callable[[Any], str | int | bytes] | None,
     version: Any = None,
 ) -> _RunCheckpoint:
-    """Open (or create) a checkpoint file for one run of *fn*."""
-    return _RunCheckpoint(
-        _CheckpointStore(path, _task_signature(fn), _encode_version(version)),
-        key_fn,
+    """Open (or bind) a checkpoint store for one run of *fn*."""
+    signature = _task_signature(fn)
+    encoded_version = _encode_version(version)
+    if isinstance(path, (str, Path)):
+        return _RunCheckpoint(
+            _CheckpointStore(path, signature, encoded_version),
+            key_fn,
+        )
+    if isinstance(path, CheckpointBackend):
+        _validate_sync_backend(path)
+        try:
+            res = cast(Any, path.open)(signature, encoded_version)
+        except CheckpointError:
+            raise
+        except Exception as exc:
+            raise CheckpointError(f"Checkpoint backend failed to open: {exc}") from exc
+        _reject_awaitable_result("open", res)
+        return _RunCheckpoint(path, key_fn)
+    raise TypeError(
+        "checkpoint= must be a file path (str | Path) or a CheckpointBackend, "
+        f"got {type(path).__name__}"
     )

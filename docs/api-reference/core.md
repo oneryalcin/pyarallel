@@ -13,7 +13,7 @@ def parallel_map[T, R](
     items: Iterable[T],
     *,
     workers: int | None = None,
-    executor: Literal["thread", "process", "interpreter"] = "thread",
+    executor: Literal["thread", "process", "interpreter"] | Executor = "thread",
     rate_limit: Limiter | KeyedLimiter | RateLimit | float | None = None,
     timeout: float | None = None,
     on_progress: Callable[[int, int], None] | None = None,
@@ -21,7 +21,7 @@ def parallel_map[T, R](
     window_size: int | None = None,
     retry: Retry | None = None,
     item_key: Callable[[T], str | int | bytes] | None = None,
-    checkpoint: str | Path | None = None,
+    checkpoint: str | Path | CheckpointBackend | None = None,
     checkpoint_key: Callable[[T], str | int | bytes] | None = None,
     checkpoint_version: str | int | bytes | tuple[str | int | bytes, ...] | None = None,
     max_errors: int | None = None,
@@ -47,7 +47,7 @@ Apply `fn` to each element of `items` in parallel and return a `ParallelResult[R
 | `fn` | `Callable[[T], R]` | — | Function to apply to each item |
 | `items` | `Iterable[T]` | — | Input iterable (consumed lazily through the admission window) |
 | `workers` | `int \| None` | `None` | Pool size (`min(32, cpu_count + 4)` for `"thread"` and `"interpreter"`; `cpu_count` for `"process"`) |
-| `executor` | `"thread" \| "process" \| "interpreter"` | `"thread"` | Execution backend (`"interpreter"` requires Python 3.14+) |
+| `executor` | `"thread" \| "process" \| "interpreter" \| Executor` | `"thread"` | Execution backend (`"interpreter"` requires Python 3.14+), or a caller-owned `concurrent.futures.Executor` (borrowed — not shut down by Pyarallel; incompatible with `workers=`, `worker_init=`, `max_tasks_per_worker=`) |
 | `rate_limit` | `Limiter \| KeyedLimiter \| RateLimit \| float \| None` | `None` | Requests/second, `RateLimit`, shared `Limiter`, per-key `KeyedLimiter`, or `Bulkhead` |
 | `timeout` | `float \| None` | `None` | Total wall-clock budget in seconds; sets `RunStatus.TIMED_OUT` on expiry |
 | `on_progress` | `Callable[[int, int], None] \| None` | `None` | Called on the driver thread with `(completed, total)` |
@@ -55,7 +55,7 @@ Apply `fn` to each element of `items` in parallel and return a `ParallelResult[R
 | `window_size` | `int \| None` | `None` (`2 * workers`) | Maximum unresolved items admitted from `items` at once |
 | `retry` | `Retry \| None` | `None` | Per-item retry policy (see [`Retry`](#retry)) |
 | `item_key` | `Callable[[T], str \| int \| bytes] \| None` | `None` | Application identity attached to `ItemResult.key` (defaults to `checkpoint_key` when omitted) |
-| `checkpoint` | `str \| Path \| None` | `None` | SQLite checkpoint path for resumable runs. **Contains pickle — treat like code** ([details](../user-guide/checkpointing.md)) |
+| `checkpoint` | `str \| Path \| CheckpointBackend \| None` | `None` | SQLite checkpoint path or custom [`CheckpointBackend`](control-and-testing.md#checkpointbackend-checkpoint_info-checkpointinfo) for resumable runs (**SQLite contains pickle — treat like code**; [details](../user-guide/checkpointing.md)) |
 | `checkpoint_key` | `Callable[[T], str \| int \| bytes] \| None` | `None` | Stable item identity for checkpoint rows (requires `checkpoint=`) |
 | `checkpoint_version` | `str \| int \| bytes \| tuple[...] \| None` | `None` | Semantic version fence; mismatches raise `CheckpointError` (requires `checkpoint=`) |
 | `max_errors` | `int \| None` | `None` | Abort run as `RunStatus.ABORTED` after this many exhausted item failures |
@@ -81,7 +81,7 @@ def parallel_starmap[R](
     items: Iterable[tuple[Any, ...]],
     *,
     workers: int | None = None,
-    executor: Literal["thread", "process", "interpreter"] = "thread",
+    executor: Literal["thread", "process", "interpreter"] | Executor = "thread",
     rate_limit: Limiter | KeyedLimiter | RateLimit | float | None = None,
     timeout: float | None = None,
     on_progress: Callable[[int, int], None] | None = None,
@@ -116,7 +116,7 @@ def parallel_iter[T, R](
     items: Iterable[T],
     *,
     workers: int | None = None,
-    executor: Literal["thread", "process", "interpreter"] = "thread",
+    executor: Literal["thread", "process", "interpreter"] | Executor = "thread",
     rate_limit: Limiter | KeyedLimiter | RateLimit | float | None = None,
     window_size: int | None = None,
     retry: Retry | None = None,
@@ -146,7 +146,7 @@ def parallel(
     fn: Callable[..., Any] | None = None,
     *,
     workers: int | None = None,
-    executor: Literal["thread", "process", "interpreter"] = "thread",
+    executor: Literal["thread", "process", "interpreter"] | Executor = "thread",
     rate_limit: Limiter | KeyedLimiter | RateLimit | float | None = None,
     retry: Retry | None = None,
     timeout: float | None = None,
