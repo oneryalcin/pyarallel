@@ -341,3 +341,29 @@ def _decorated_int_result(value: int) -> int:
 @async_parallel(on_result=_consume_string_result)  # type: ignore[arg-type]
 async def _async_decorated_int_result(value: int) -> int:
     return value
+
+
+async def check_api_symmetry() -> None:
+    from pyarallel import Skipped, StopToken, async_parallel_starmap
+
+    async def _add_async(a: int, b: int) -> int:
+        return a + b
+
+    token = StopToken()
+    r_sync = parallel_starmap(add, [(1, 2)], max_errors=1, stop=token)
+    assert_type(r_sync.skipped(), list[tuple[int, Skipped]])
+    assert_type(
+        concat.starmap([(1, "x")], max_errors=1, stop=token), ParallelResult[bytes]
+    )
+    for _item in parallel_iter(fetch, ["a"], stop=token):
+        pass
+    for _item2 in triple.stream([1], stop=token):
+        pass
+    r_async = await async_parallel_starmap(
+        _add_async, [(1, 2)], max_errors=1, stop=token
+    )
+    assert_type(r_async.skipped(), list[tuple[int, Skipped]])
+    async for _aitem in async_parallel_iter(fetch_async, ["a"], stop=token):
+        pass
+    async for _aitem2 in fetch_many.stream(["u"], stop=token):
+        pass

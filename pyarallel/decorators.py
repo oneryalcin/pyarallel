@@ -78,10 +78,10 @@ def _merge_opts(
     and an explicit ``None`` overrides — no None-skipping.
 
     *drop* names decorator defaults this surface's engine doesn't
-    accept — ``.stream()`` has no total ``timeout``, ``.starmap()`` no
-    ``max_errors`` — so a perfectly good default for ``.map()`` must
-    not crash the sibling surfaces. (Passing them per-call is already
-    a type error via the surface's TypedDict.)
+    accept — e.g. ``.stream()`` has no total ``timeout`` — so a
+    perfectly good default for ``.map()`` must not crash the sibling
+    surfaces. (Passing them per-call is already a type error via the
+    surface's TypedDict.)
     """
     opts = dict(defaults)
     opts.update(overrides)
@@ -92,7 +92,6 @@ def _merge_opts(
 
 # Decorator defaults an engine surface doesn't accept (see _merge_opts).
 _STREAM_DROP = ("timeout", "on_result", "drain", "interrupt", "breaker")
-_STARMAP_DROP = ("max_errors",)
 
 
 # ---------------------------------------------------------------------------
@@ -125,7 +124,7 @@ class _BoundParallel[R]:
         return parallel_starmap(
             self._fn,
             items,
-            **_merge_opts(self._defaults, dict(opts), drop=_STARMAP_DROP),
+            **_merge_opts(self._defaults, dict(opts)),
         )
 
     def stream(
@@ -223,7 +222,7 @@ class _ParallelFunc[**P, R]:
         return parallel_starmap(
             self.__wrapped__,
             items,
-            **_merge_opts(self._defaults, dict(opts), drop=_STARMAP_DROP),
+            **_merge_opts(self._defaults, dict(opts)),
         )
 
     def stream(
@@ -438,7 +437,7 @@ class _BoundAsyncParallel[R]:
         return await async_parallel_starmap(
             self._fn,
             items,
-            **_merge_opts(self._defaults, dict(opts), drop=_STARMAP_DROP),
+            **_merge_opts(self._defaults, dict(opts)),
         )
 
     async def stream(
@@ -529,7 +528,7 @@ class _AsyncParallelFunc[**P, R]:
         return await async_parallel_starmap(
             self.__wrapped__,
             items,
-            **_merge_opts(self._defaults, dict(opts), drop=_STARMAP_DROP),
+            **_merge_opts(self._defaults, dict(opts)),
         )
 
     async def stream(

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- New: API symmetry polish — added `ParallelResult.skipped()` (mirroring
+  `.deferred()`), added `max_errors=` and `stop=` to `parallel_starmap` /
+  `async_parallel_starmap`, and added `stop=` (`StopToken`) to `parallel_iter`
+  / `async_parallel_iter`.
 - New: `KeyedLimiter` and `Bulkhead` (#59, closes #46) — per-key rate and
   in-flight concurrency limiting without head-of-line blocking, preserving
   per-key FIFO order, per-key `Retry-After` pauses, live mid-run

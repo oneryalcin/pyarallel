@@ -17,9 +17,9 @@ Is your function async (async def)?
 *(If each item is a tuple of arguments to unpack as `fn(*args)`, use `parallel_starmap` or `async_parallel_starmap`.)*
 
 One caveat on the starmap branch: the starmaps cover the common
-"unpack these tuples" case but don't take `checkpoint=`, `max_errors=`,
-or `stop=`. If you need those, wrap the call into a single-argument
-function and use `parallel_map`:
+"unpack these tuples" case but don't take `checkpoint=`. If you need
+checkpoint/resume, wrap the call into a single-argument function and
+use `parallel_map`:
 
 ```python
 def process(pair: tuple[str, int]) -> dict:

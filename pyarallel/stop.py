@@ -20,10 +20,10 @@ from collections.abc import Callable
 
 
 class StopToken:
-    """Cooperative cancellation latch for collected runs.
+    """Cooperative cancellation latch for collected and streaming runs.
 
-    Pass the same token to one or more ``parallel_map`` /
-    ``async_parallel_map`` calls via ``stop=``; call ``.stop()`` to
+    Pass the same token to one or more ``parallel_map``, ``parallel_starmap``,
+    ``parallel_iter``, or their async twins via ``stop=``; call ``.stop()`` to
     cancel them. Thread-safe and idempotent — safe to call from signal
     handlers and watchdog threads. Every early stop on a run holding
     this token (``stop_on``, ``max_errors``, ``timeout``,

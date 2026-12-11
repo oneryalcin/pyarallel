@@ -79,7 +79,9 @@ async def async_parallel_starmap[R](
     window_size: int | None = None,
     retry: Retry | None = None,
     item_key: Callable[[tuple[Any, ...]], str | int | bytes] | None = None,
+    max_errors: int | None = None,
     stop_on: tuple[type[Exception], ...] | Callable[[Exception], bool] | None = None,
+    stop: StopToken | None = None,
     drain: float | None = None,
     breaker: KeyedBreaker | None = None,
     clock: Clock | None = None,
@@ -109,6 +111,7 @@ async def async_parallel_iter[T, R](
     on_progress: Callable[[int, int], None] | None = None,
     max_errors: int | None = None,
     stop_on: tuple[type[Exception], ...] | Callable[[Exception], bool] | None = None,
+    stop: StopToken | None = None,
     clock: Clock | None = None,
     max_deferrals: int = 12,
 ) -> AsyncIterator[ItemResult[R]]
