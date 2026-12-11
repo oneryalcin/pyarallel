@@ -1916,7 +1916,7 @@
 <h1 id="streaming-windowed-admission-executors">Streaming, Windowed Admission &amp; Executors<a class="headerlink" href="#streaming-windowed-admission-executors" title="Permanent link">&para;</a></h1>
 <p>Every pyarallel engine — collected or streaming, sync or async — pulls lazily from its input through a <strong>bounded admission window</strong>. Generators and database cursors are never materialized into memory.</p>
 <h2 id="the-bounded-admission-window-window_size">The Bounded Admission Window (<code>window_size=</code>)<a class="headerlink" href="#the-bounded-admission-window-window_size" title="Permanent link">&para;</a></h2>
-<p><code>window_size</code> (default <code>2 × workers</code> or <code>2 × concurrency</code>) caps how many items are in flight, deferred, or reorder-buffered (<code>ordered=True</code>) at once:</p>
+<p><code>window_size</code> (default <code>2 × workers</code> or <code>2 × concurrency</code>) caps how many items are in flight (plus reorder-buffered for <code>ordered=True</code>) at once. Deferred items (<code>Defer</code>) use a separate bounded cap (<code>max(window_size * 16, 64)</code>) so waiting deferrals never stall runnable items:</p>
 <ul>
 <li><strong>No batch barriers:</strong> as soon as one item finishes, the next item is admitted immediately. A single slow straggler never stalls the items behind it.</li>
 <li><strong>Per-key lookahead (<code>KeyedLimiter</code>):</strong> when using <code>KeyedLimiter</code>, the scheduler maintains a separate bounded per-key lookahead queue (up to <code>max(window_size * 64, 4096)</code> waiting items) so it can look past a rate-limited key and admit ready work for other keys without head-of-line blocking.</li>
@@ -1938,7 +1938,7 @@
 </code></pre></div>
 <ul>
 <li><strong>Completion order (default):</strong> items yield as fast as they finish.</li>
-<li><strong>Input order (<code>ordered=True</code>):</strong> completed items wait in a bounded reorder buffer (<code>in_flight + buffered + deferred &lt;= window_size</code> without keyed lookahead; with <code>KeyedLimiter</code>, ready items from the bounded per-key lookahead queue may also re-admit so head-of-line order cannot deadlock).</li>
+<li><strong>Input order (<code>ordered=True</code>):</strong> completed items wait in a bounded reorder buffer (<code>in_flight + buffered &lt;= window_size</code> without keyed lookahead; with <code>KeyedLimiter</code> or <code>Defer</code>, ready items from the separate bounded waiting queues may re-admit so head-of-line order cannot deadlock).</li>
 <li><strong>Early exit:</strong> wrap sync <code>parallel_iter(...)</code> in <code>with contextlib.closing(...) as stream:</code> (and async <code>async_parallel_iter(...)</code> in <code>async with contextlib.aclosing(...) as stream:</code>) whenever your loop may <code>break</code> early. Closing the generator promptly stops admission and cancels unstarted work instead of waiting for garbage collection.</li>
 </ul>
 <h2 id="live-callbacks-application-keys-on_result-on_progress-item_key">Live Callbacks &amp; Application Keys (<code>on_result=</code>, <code>on_progress=</code>, <code>item_key=</code>)<a class="headerlink" href="#live-callbacks-application-keys-on_result-on_progress-item_key" title="Permanent link">&para;</a></h2>

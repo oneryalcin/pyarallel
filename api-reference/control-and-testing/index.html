@@ -1937,6 +1937,8 @@
     <span class="nd">@property</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">stop_reason</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span><span class="p">:</span> <span class="o">...</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">stop</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">reason</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span> <span class="o">...</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">wait</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">timeout</span><span class="p">:</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span> <span class="o">...</span>
+    <span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">wait_async</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">timeout</span><span class="p">:</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span> <span class="o">...</span>
 </code></pre></div>
 <p>Returns the active <code>RunContext</code> via a <code>contextvar</code> inside thread-executor, <code>sequential=True</code>, and <code>async_parallel_*</code> tasks (returns <code>None</code> outside a run or inside <code>process</code> / <code>interpreter</code> workers).</p>
 <ul>
@@ -1944,12 +1946,21 @@
 <li><strong><code>ctx.stopped</code></strong>: <code>True</code> once any stop condition has fired.</li>
 <li><strong><code>ctx.stop_reason</code></strong>: optional reason string passed to <code>ctx.stop(reason)</code>.</li>
 <li><strong><code>ctx.stop(reason=None)</code></strong>: cooperatively stops the current run (and flips any caller <code>StopToken</code>).</li>
+<li><strong><code>ctx.wait(timeout=None)</code> / <code>await ctx.wait_async(timeout=None)</code></strong>: take one token from <code>ctx.limiter</code> while waking immediately and returning <code>False</code> if the enclosing run stops (prefer these over calling <code>ctx.limiter.wait()</code> directly inside tasks when long <code>Retry-After</code> pauses can occur). On unthrottled runs (<code>ctx.limiter is None</code>), returns <code>not ctx.stopped</code>.</li>
 </ul>
 <hr />
 <h2 id="defer-deferred-starved"><code>Defer</code>, <code>Deferred</code>, <code>Starved</code><a class="headerlink" href="#defer-deferred-starved" title="Permanent link">&para;</a></h2>
 <!-- docs-check: skip -->
 <div class="highlight"><pre><span></span><code><span class="k">class</span><span class="w"> </span><span class="nc">Defer</span><span class="p">(</span><span class="ne">Exception</span><span class="p">):</span>
     <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">until</span><span class="p">:</span> <span class="nb">float</span><span class="p">,</span> <span class="n">reason</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">&quot;&quot;</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span> <span class="o">...</span>
+    <span class="nd">@classmethod</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">after</span><span class="p">(</span>
+        <span class="bp">cls</span><span class="p">,</span>
+        <span class="n">seconds</span><span class="p">:</span> <span class="nb">float</span><span class="p">,</span>
+        <span class="o">*</span><span class="p">,</span>
+        <span class="n">reason</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">&quot;&quot;</span><span class="p">,</span>
+        <span class="n">clock</span><span class="p">:</span> <span class="n">Clock</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Defer</span><span class="p">:</span> <span class="o">...</span>
     <span class="n">until</span><span class="p">:</span> <span class="nb">float</span>
     <span class="n">reason</span><span class="p">:</span> <span class="nb">str</span>
 
@@ -1962,7 +1973,7 @@
     <span class="n">reason</span><span class="p">:</span> <span class="nb">str</span>
 </code></pre></div>
 <ul>
-<li><strong><code>raise Defer(until=..., reason=...)</code></strong>: raised inside a task (or helper) to return the item to the engine's deferred heap until <code>until</code> (in the run's clock domain, <code>time.monotonic()</code> by default or <code>clock.now()</code>). <code>Retry</code> never catches <code>Defer</code>, zero attempts are spent, and worker slots are freed immediately.</li>
+<li><strong><code>raise Defer(until=..., reason=...)</code> / <code>raise Defer.after(seconds, reason=..., clock=...)</code></strong>: raised inside a task (or helper) to return the item to the engine's deferred heap until <code>until</code> (in the run's clock domain, <code>time.monotonic()</code> by default or <code>clock.now()</code>). Use <code>Defer.after(seconds, ...)</code> when you have a relative duration. <code>Retry</code> never catches <code>Defer</code>, zero extra attempts are spent on deferral itself (prior retry attempts are preserved cumulatively in <code>ItemResult.attempts</code>), and worker slots are freed immediately.</li>
 <li><strong><code>Deferred</code></strong>: marks items still waiting in the deferred heap when the run ends early (<code>timeout=</code>, <code>StopToken</code>, <code>max_errors</code>, <code>stop_on</code>). Accessible via <code>result.deferred() -&gt; list[tuple[int, Deferred]]</code> and never committed to a checkpoint.</li>
 <li><strong><code>Starved</code></strong>: marks an item that exceeded <code>max_deferrals</code> (default <code>12</code>).</li>
 </ul>

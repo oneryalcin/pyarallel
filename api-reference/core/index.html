@@ -2443,7 +2443,7 @@
 <tr>
 <td><code>.attempts</code></td>
 <td><code>int</code></td>
-<td>Number of attempts executed (<code>0</code> for checkpoint hits, skipped, or starved/deferred)</td>
+<td>Number of attempts executed (<code>0</code> for checkpoint hits, skipped, or never-retried deferred/starved items; cumulative across <code>Defer</code> re-admissions)</td>
 </tr>
 <tr>
 <td><code>.duration</code></td>
@@ -2535,7 +2535,7 @@
 <tr>
 <td><code>max_server_wait</code></td>
 <td><code>600.0</code></td>
-<td>Cap on <code>wait_from</code> delays (<code>None</code> for uncapped)</td>
+<td>Maximum server-mandated wait a worker will block for (<code>None</code> for uncapped); longer waits still pause the shared limiter for the full duration and fail the item without retrying early</td>
 </tr>
 <tr>
 <td><code>clock</code></td>

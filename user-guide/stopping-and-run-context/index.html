@@ -2150,17 +2150,16 @@
     <span class="n">ctx</span> <span class="o">=</span> <span class="n">current_run</span><span class="p">()</span>
     <span class="n">pages</span> <span class="o">=</span> <span class="p">[</span><span class="n">fetch_page</span><span class="p">(</span><span class="n">user_id</span><span class="p">,</span> <span class="n">page</span><span class="o">=</span><span class="mi">1</span><span class="p">)]</span>  <span class="c1"># 1st token already paid at admission</span>
     <span class="k">for</span> <span class="n">page</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">2</span><span class="p">,</span> <span class="mi">5</span><span class="p">):</span>
-        <span class="k">if</span> <span class="n">ctx</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">ctx</span><span class="o">.</span><span class="n">stopped</span><span class="p">:</span>
-            <span class="k">break</span>  <span class="c1"># exit cooperatively if the run is stopping</span>
-        <span class="k">if</span> <span class="n">ctx</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">ctx</span><span class="o">.</span><span class="n">limiter</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="n">ctx</span><span class="o">.</span><span class="n">limiter</span><span class="o">.</span><span class="n">wait</span><span class="p">()</span>  <span class="c1"># pay for each additional API request</span>
+        <span class="k">if</span> <span class="n">ctx</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">ctx</span><span class="o">.</span><span class="n">wait</span><span class="p">():</span>
+            <span class="k">break</span>  <span class="c1"># wakes immediately on stop, even during a long Retry-After pause</span>
         <span class="n">pages</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">fetch_page</span><span class="p">(</span><span class="n">user_id</span><span class="p">,</span> <span class="n">page</span><span class="o">=</span><span class="n">page</span><span class="p">))</span>
     <span class="k">return</span> <span class="n">pages</span>
 
 <span class="n">result</span> <span class="o">=</span> <span class="n">parallel_map</span><span class="p">(</span><span class="n">fetch_all_pages</span><span class="p">,</span> <span class="n">user_ids</span><span class="p">,</span> <span class="n">workers</span><span class="o">=</span><span class="mi">4</span><span class="p">,</span> <span class="n">rate_limit</span><span class="o">=</span><span class="n">limiter</span><span class="p">)</span>
 </code></pre></div>
 <p><code>RunContext</code> exposes:
-- <code>ctx.limiter</code> — the active <code>Limiter</code> for the run (or <code>None</code> when no <code>Limiter</code> is active, or when using <code>KeyedLimiter</code> / <code>Bulkhead</code>; async tasks call <code>await ctx.limiter.wait_async()</code>).
+- <code>ctx.wait(timeout=None)</code> / <code>await ctx.wait_async(timeout=None)</code> — take one token from the run's limiter while waking immediately if the run stops (returning <code>False</code> on stop or timeout). Prefer these over <code>ctx.limiter.wait()</code> so long <code>Retry-After</code> pauses unblock at once on <code>Ctrl-C</code>, <code>stop_on=</code>, or <code>StopToken.stop()</code>.
+- <code>ctx.limiter</code> — the active <code>Limiter</code> for the run (or <code>None</code> when no <code>Limiter</code> is active, or when using <code>KeyedLimiter</code> / <code>Bulkhead</code>). If you call <code>ctx.limiter.wait()</code> directly, re-check <code>ctx.stopped</code> afterward.
 - <code>ctx.stopped</code> — <code>True</code> once any stop condition has fired.
 - <code>ctx.stop_reason</code> — optional string passed to <code>ctx.stop(reason)</code>.
 - <code>ctx.stop(reason=None)</code> — cooperatively stops the current run (and flips any caller <code>StopToken</code>).</p>

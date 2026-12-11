@@ -188,15 +188,15 @@ ______________________________________________________________________
 
 ## `ItemResult`
 
-| Attribute   | Type                          | Description                                                                         |
-| ----------- | ----------------------------- | ----------------------------------------------------------------------------------- |
-| `.index`    | `int`                         | 0-based position in the input iterable                                              |
-| `.ok`       | `bool`                        | `True` if the item succeeded                                                        |
-| `.value`    | `R \| None`                   | Result value (`None` if not `.ok`; check `.ok` or `.error` first)                   |
-| `.error`    | `Exception \| None`           | Exception if failed, else `None`                                                    |
-| `.attempts` | `int`                         | Number of attempts executed (`0` for checkpoint hits, skipped, or starved/deferred) |
-| `.duration` | `float`                       | Wall/clock seconds spent executing the item                                         |
-| `.key`      | `str \| int \| bytes \| None` | Application key from `item_key=` (or `checkpoint_key=`)                             |
+| Attribute   | Type                          | Description                                                                                                                                      |
+| ----------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `.index`    | `int`                         | 0-based position in the input iterable                                                                                                           |
+| `.ok`       | `bool`                        | `True` if the item succeeded                                                                                                                     |
+| `.value`    | `R \| None`                   | Result value (`None` if not `.ok`; check `.ok` or `.error` first)                                                                                |
+| `.error`    | `Exception \| None`           | Exception if failed, else `None`                                                                                                                 |
+| `.attempts` | `int`                         | Number of attempts executed (`0` for checkpoint hits, skipped, or never-retried deferred/starved items; cumulative across `Defer` re-admissions) |
+| `.duration` | `float`                       | Wall/clock seconds spent executing the item                                                                                                      |
+| `.key`      | `str \| int \| bytes \| None` | Application key from `item_key=` (or `checkpoint_key=`)                                                                                          |
 
 ______________________________________________________________________
 
@@ -228,18 +228,18 @@ class Retry:
     clock: Clock | None = None
 ```
 
-| Parameter         | Default | Description                                                                            |
-| ----------------- | ------- | -------------------------------------------------------------------------------------- |
-| `attempts`        | `3`     | Total attempts including the initial try (`>= 1`)                                      |
-| `backoff`         | `1.0`   | Base exponential delay in seconds (`backoff * 2**(attempt-1)`)                         |
-| `max_delay`       | `60.0`  | Upper bound on exponential backoff delay                                               |
-| `jitter`          | `True`  | ±50% multiplicative jitter (`0.5×` to `1.5×`) on computed backoff delays               |
-| `on`              | `None`  | Tuple of exception types to retry (`None` retries any `Exception`)                     |
-| `retry_if`        | `None`  | Additional predicate `fn(exc) -> bool`                                                 |
-| `wait_from`       | `None`  | Extract server-requested wait in seconds; pauses the shared `Limiter` / `KeyedLimiter` |
-| `throttle_if`     | `None`  | Predicate marking an error as a throttle signal for `Limiter(..., adaptive=True)`      |
-| `max_server_wait` | `600.0` | Cap on `wait_from` delays (`None` for uncapped)                                        |
-| `clock`           | `None`  | Custom `Clock` (e.g. `FakeClock`) for virtual-time backoff                             |
+| Parameter         | Default | Description                                                                                                                                                                            |
+| ----------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `attempts`        | `3`     | Total attempts including the initial try (`>= 1`)                                                                                                                                      |
+| `backoff`         | `1.0`   | Base exponential delay in seconds (`backoff * 2**(attempt-1)`)                                                                                                                         |
+| `max_delay`       | `60.0`  | Upper bound on exponential backoff delay                                                                                                                                               |
+| `jitter`          | `True`  | ±50% multiplicative jitter (`0.5×` to `1.5×`) on computed backoff delays                                                                                                               |
+| `on`              | `None`  | Tuple of exception types to retry (`None` retries any `Exception`)                                                                                                                     |
+| `retry_if`        | `None`  | Additional predicate `fn(exc) -> bool`                                                                                                                                                 |
+| `wait_from`       | `None`  | Extract server-requested wait in seconds; pauses the shared `Limiter` / `KeyedLimiter`                                                                                                 |
+| `throttle_if`     | `None`  | Predicate marking an error as a throttle signal for `Limiter(..., adaptive=True)`                                                                                                      |
+| `max_server_wait` | `600.0` | Maximum server-mandated wait a worker will block for (`None` for uncapped); longer waits still pause the shared limiter for the full duration and fail the item without retrying early |
+| `clock`           | `None`  | Custom `Clock` (e.g. `FakeClock`) for virtual-time backoff                                                                                                                             |
 
 ### `Retry.for_http`
 

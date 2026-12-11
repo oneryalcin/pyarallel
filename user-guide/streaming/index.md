@@ -4,7 +4,7 @@ Every pyarallel engine — collected or streaming, sync or async — pulls lazil
 
 ## The Bounded Admission Window (`window_size=`)
 
-`window_size` (default `2 × workers` or `2 × concurrency`) caps how many items are in flight, deferred, or reorder-buffered (`ordered=True`) at once:
+`window_size` (default `2 × workers` or `2 × concurrency`) caps how many items are in flight (plus reorder-buffered for `ordered=True`) at once. Deferred items (`Defer`) use a separate bounded cap (`max(window_size * 16, 64)`) so waiting deferrals never stall runnable items:
 
 - **No batch barriers:** as soon as one item finishes, the next item is admitted immediately. A single slow straggler never stalls the items behind it.
 - **Per-key lookahead (`KeyedLimiter`):** when using `KeyedLimiter`, the scheduler maintains a separate bounded per-key lookahead queue (up to `max(window_size * 64, 4096)` waiting items) so it can look past a rate-limited key and admit ready work for other keys without head-of-line blocking.
@@ -28,7 +28,7 @@ with contextlib.closing(
 ```
 
 - **Completion order (default):** items yield as fast as they finish.
-- **Input order (`ordered=True`):** completed items wait in a bounded reorder buffer (`in_flight + buffered + deferred <= window_size` without keyed lookahead; with `KeyedLimiter`, ready items from the bounded per-key lookahead queue may also re-admit so head-of-line order cannot deadlock).
+- **Input order (`ordered=True`):** completed items wait in a bounded reorder buffer (`in_flight + buffered <= window_size` without keyed lookahead; with `KeyedLimiter` or `Defer`, ready items from the separate bounded waiting queues may re-admit so head-of-line order cannot deadlock).
 - **Early exit:** wrap sync `parallel_iter(...)` in `with contextlib.closing(...) as stream:` (and async `async_parallel_iter(...)` in `async with contextlib.aclosing(...) as stream:`) whenever your loop may `break` early. Closing the generator promptly stops admission and cancels unstarted work instead of waiting for garbage collection.
 
 ## Live Callbacks & Application Keys (`on_result=`, `on_progress=`, `item_key=`)

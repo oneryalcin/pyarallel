@@ -108,8 +108,9 @@ for idx, err in result.deferred():
 
 Key semantics:
 
-- **Zero attempts spent:** `Retry` never catches `Defer`, and worker slots are released immediately while the item waits in the engine's deferred heap.
-- **Clock domain:** `until=` is an **absolute** timestamp in the run's clock domain (`time.monotonic() + delay` by default, or `clock.now() + delay` when a custom [`Clock` / `FakeClock`](https://oneryalcin.github.io/pyarallel/user-guide/testing/#virtual-time-fakeclock-and-the-clock-protocol) is supplied) — not a relative duration.
+- **Zero attempts spent:** `Retry` never catches `Defer`, and worker slots are released immediately while the item waits in the engine's deferred heap. Prior retry attempts before a deferral are preserved in `ItemResult.attempts`, and each re-admission draws a fresh `Limiter` token when pacing is active.
+- **Clock domain & `Defer.after()`:** `Defer(until=...)` expects an **absolute** timestamp in the run's clock domain (`time.monotonic() + delay`, or `clock.now() + delay` under [`FakeClock`](https://oneryalcin.github.io/pyarallel/user-guide/testing/#virtual-time-fakeclock-and-the-clock-protocol)). Use `Defer.after(delay, reason=..., clock=...)` when you have a relative duration so you cannot accidentally pass relative seconds to `until=`.
+- **Bounded without stalling runnable work:** Deferred items do not consume `window_size` slots (so runnable items keep flowing), and are capped separately (`max(window_size * 16, 64)`) so unbounded generators stay bounded in memory.
 - **Bounded retries of deferral (`max_deferrals=12`):** if an item defers more than `max_deferrals` times, it fails with `Starved(deferrals, reason)`.
 - **Run stops while deferred:** on collected maps, if `timeout=`, `StopToken`, `max_errors`, or `stop_on` ends the run while items are still waiting, those items are recorded as `Deferred(until, reason)` (accessible via `result.deferred()`) and are **never** committed to a checkpoint.
 - **Async & streaming:** `Defer` works in both sync and async collected maps and streams (`parallel_iter` / `async_parallel_iter`). In streaming mode, waiting deferred items are dropped on early stop (`max_errors`, `stop_on`, or breaking out of the loop), and with `ordered=True` a deferred item holds its place in the reorder buffer until it finishes or starves.
