@@ -30,6 +30,7 @@ from typing import Any, TypedDict
 from ._run import (
     StopOn,
     _AdmissionQueue,
+    _Completion,
     _fill_collected_aftermath,
     _matches_stop_on,
     _progress_total,
@@ -637,7 +638,7 @@ async def async_parallel_map[T, R](
     if checkpoint_key is not None and checkpoint is None:
         raise ValueError("checkpoint_key requires checkpoint= to be set")
 
-    return await _async_collected_map(
+    return await _AsyncCollectedRun(
         fn,
         items,
         concurrency=concurrency,
@@ -659,90 +660,249 @@ async def async_parallel_map[T, R](
         breaker=breaker,
         clock=clock,
         max_deferrals=max_deferrals,
-    )
+    ).run()
 
 
-async def _async_collected_map(
-    fn: Callable[..., Awaitable[Any]],
-    items: Iterable[Any] | AsyncIterable[Any],
-    *,
-    concurrency: int,
-    rate_limit: Limiter | KeyedLimiter | RateLimit | float | None,
-    timeout: float | None,
-    task_timeout: float | None,
-    on_progress: Callable[[int, int], None] | None,
-    on_result: Callable[[ItemResult[Any]], None] | None,
-    window_size: int | None,
-    retry: Retry | None,
-    item_key: Callable[[Any], str | int | bytes] | None,
-    checkpoint: str | Path | None,
-    checkpoint_key: Callable[[Any], str | int | bytes] | None,
-    checkpoint_version: Any = None,
-    max_errors: int | None,
-    stop_on: StopOn | None = None,
-    stop: StopToken | None = None,
-    drain: float | None = None,
-    breaker: KeyedBreaker | None = None,
-    clock: Clock | None = None,
-    max_deferrals: int = 12,
-) -> ParallelResult[Any]:
-    """The async collected-map engine: bounded admission through a window.
+class _AsyncCollectedRun:
+    """Mutable state and lifecycle for one ``async_parallel_map`` run.
 
-    Async twin of ``core._collected_map`` — one engine for every
-    collected map. Lazy input, at most ``window`` unresolved tasks, the
-    source never touched after a stop; the window is also what makes
-    ``max_errors`` cheap (abort-trigger plus one window, not thousands
-    of upfront task creations).
+    Async twin of ``core._SyncCollectedRun``. Holds the admission window,
+    ``_AdmissionQueue``, completion FIFO, and cancellation/drain state as
+    explicit slots so each phase of the driver is a short, focused method
+    rather than nested closures mutating shared locals.
     """
-    keyed = rate_limit if isinstance(rate_limit, KeyedLimiter) else None
-    eff_clock = (
-        clock
-        if clock is not None
-        else (keyed._clock if keyed is not None else _SYSTEM_CLOCK)
+
+    __slots__ = (
+        "fn",
+        "keyed",
+        "eff_clock",
+        "clock",
+        "window",
+        "semaphore",
+        "limiter",
+        "timeout",
+        "task_timeout",
+        "on_progress",
+        "on_result",
+        "retry",
+        "item_key",
+        "checkpoint_key",
+        "max_errors",
+        "stop_on",
+        "drain",
+        "breaker",
+        "max_deferrals",
+        "total",
+        "source",
+        "results",
+        "meta",
+        "keys",
+        "in_flight",
+        "started",
+        "breaker_probe",
+        "keyed_in_flight",
+        "aq",
+        "max_buffered",
+        "item_payloads",
+        "completions",
+        "completed",
+        "failures",
+        "source_exhausted",
+        "run_stop",
+        "run_ctx",
+        "halt",
+        "deadline",
+        "store",
+        "stop_event",
+        "unregister",
+        "stop_task",
     )
-    window = window_size if window_size is not None else 2 * concurrency
-    semaphore = asyncio.Semaphore(concurrency)
-    limiter = _as_limiter(rate_limit, clock=clock)
-    total = _total_if_known(items)
-    source = _aiter_source(items)
-    results: list[Any] = []
-    # Per-index (attempts, duration), grown in lockstep with results.
-    # Default (0, 0.0) = "nothing ran this run" (cache hit / truncation
-    # placeholder); completion consumption overwrites with the task's receipt.
-    meta: list[tuple[int, float]] = []
-    keys: list[str | int | bytes | None] = []
-    in_flight: dict[asyncio.Task[_Outcome | None], int] = {}
-    started: set[asyncio.Task[_Outcome | None]] = set()
-    breaker_probe: dict[int, tuple[str | int | bytes, bool]] = {}
-    keyed_in_flight: dict[int, KeyType] = {}
-    aq = _AdmissionQueue()
-    max_buffered = max(window * 64, 4096)
-    item_payloads: dict[int, Any] = {}
-    completions: asyncio.Queue[
-        tuple[asyncio.Task[Any] | None, int, _Outcome | None, BaseException | None]
-    ] = asyncio.Queue()
-    completed = 0
-    failures = 0
-    source_exhausted = False
-    run_stop = stop if stop is not None else StopToken()
-    run_ctx = RunContext(limiter=limiter, token=run_stop, caller_stop=stop)
-    halt = _RunStop(on_stop=run_ctx.stop)
-    # asyncio.timeout() enforces the deadline at await points only; this
-    # mirror of it lets the synchronous cached-admission loop bind too.
-    deadline = (eff_clock.now() + timeout) if timeout is not None else None
 
-    store = (
-        _open_checkpoint(checkpoint, fn, checkpoint_key, checkpoint_version)
-        if checkpoint is not None
-        else None
-    )
+    def __init__(
+        self,
+        fn: Callable[..., Awaitable[Any]],
+        items: Iterable[Any] | AsyncIterable[Any],
+        *,
+        concurrency: int,
+        rate_limit: Limiter | KeyedLimiter | RateLimit | float | None,
+        timeout: float | None,
+        task_timeout: float | None,
+        on_progress: Callable[[int, int], None] | None,
+        on_result: Callable[[ItemResult[Any]], None] | None,
+        window_size: int | None,
+        retry: Retry | None,
+        item_key: Callable[[Any], str | int | bytes] | None,
+        checkpoint: str | Path | None,
+        checkpoint_key: Callable[[Any], str | int | bytes] | None,
+        checkpoint_version: Any = None,
+        max_errors: int | None,
+        stop_on: StopOn | None = None,
+        stop: StopToken | None = None,
+        drain: float | None = None,
+        breaker: KeyedBreaker | None = None,
+        clock: Clock | None = None,
+        max_deferrals: int = 12,
+    ) -> None:
+        self.fn = fn
+        self.keyed = rate_limit if isinstance(rate_limit, KeyedLimiter) else None
+        self.clock = clock
+        self.eff_clock = (
+            clock
+            if clock is not None
+            else (self.keyed._clock if self.keyed is not None else _SYSTEM_CLOCK)
+        )
+        self.window = window_size if window_size is not None else 2 * concurrency
+        self.semaphore = asyncio.Semaphore(concurrency)
+        self.limiter = _as_limiter(rate_limit, clock=clock)
+        self.timeout = timeout
+        self.task_timeout = task_timeout
+        self.on_progress = on_progress
+        self.on_result = on_result
+        self.retry = retry
+        self.item_key = item_key
+        self.checkpoint_key = checkpoint_key
+        self.max_errors = max_errors
+        self.stop_on = stop_on
+        self.drain = drain
+        self.breaker = breaker
+        self.max_deferrals = max_deferrals
 
-    # StopToken bridge: stop() may arrive from any thread (a signal
-    # handler, a watchdog) or from a task calling current_run().stop() /
-    # stop_on= — call_soon_threadsafe wakes the driver's wait immediately.
-    stop_event, unregister, stop_task = _attach_async_stop(run_stop)
+        self.total = _total_if_known(items)
+        self.source = _aiter_source(items)
+        self.results: list[Any] = []
+        # Per-index (attempts, duration), grown in lockstep with results.
+        # Default (0, 0.0) = "nothing ran this run" (cache hit / truncation
+        # placeholder); completion consumption overwrites with the task's receipt.
+        self.meta: list[tuple[int, float]] = []
+        self.keys: list[str | int | bytes | None] = []
+        self.in_flight: dict[asyncio.Task[_Outcome | None], int] = {}
+        self.started: set[asyncio.Task[_Outcome | None]] = set()
+        self.breaker_probe: dict[int, tuple[str | int | bytes, bool]] = {}
+        self.keyed_in_flight: dict[int, KeyType] = {}
+        self.aq = _AdmissionQueue()
+        self.max_buffered = max(self.window * 64, 4096)
+        self.item_payloads: dict[int, Any] = {}
+        self.completions: asyncio.Queue[_Completion] = asyncio.Queue()
+        self.completed = 0
+        self.failures = 0
+        self.source_exhausted = False
 
-    async def _run(item: Any, idx: int, kkey: KeyType | None = None) -> _Outcome | None:
+        self.run_stop = stop if stop is not None else StopToken()
+        self.run_ctx = RunContext(
+            limiter=self.limiter, token=self.run_stop, caller_stop=stop
+        )
+        self.halt = _RunStop(on_stop=self.run_ctx.stop)
+        # asyncio.timeout() enforces the deadline at await points only; this
+        # mirror of it lets the synchronous cached-admission loop bind too.
+        self.deadline = (
+            (self.eff_clock.now() + timeout) if timeout is not None else None
+        )
+        self.store = (
+            _open_checkpoint(checkpoint, fn, checkpoint_key, checkpoint_version)
+            if checkpoint is not None
+            else None
+        )
+        # StopToken bridge: stop() may arrive from any thread (a signal
+        # handler, a watchdog) or from a task calling current_run().stop() /
+        # stop_on= — call_soon_threadsafe wakes the driver's wait immediately.
+        self.stop_event, self.unregister, self.stop_task = _attach_async_stop(
+            self.run_stop
+        )
+
+    async def run(self) -> ParallelResult[Any]:
+        """Execute the run, handle drain/aftermath, and clean up resources."""
+        try:
+            if self.run_stop.stopped:
+                # Stop beats the clock — same ordering as every sync gate.
+                self.halt.stop(RunStatus.CANCELLED)
+            elif self.timeout is not None and self.timeout <= 0:
+                # Already expired: admit no work (asyncio.timeout alone
+                # cancels only at the first suspension point).
+                self.halt.stop(RunStatus.TIMED_OUT)
+            elif self.timeout is not None and self.eff_clock is _SYSTEM_CLOCK:
+                scope = asyncio.timeout(self.timeout)
+                try:
+                    async with scope:
+                        await self._drive()
+                except TimeoutError:
+                    # Only our own deadline is a timeout-stop. A TimeoutError
+                    # raised by the source iterator itself is an input error
+                    # and must propagate, not be repackaged as expiry.
+                    if not scope.expired():
+                        raise
+                    self.halt.stop(RunStatus.TIMED_OUT)
+            else:
+                await self._drive()
+
+            unstarted_indices: list[int] = []
+            if self.halt.stopped:
+                self._drain_completions()
+                if self.drain is not None and self.in_flight:
+                    unstarted_indices = await self._drain_in_flight()
+
+            _fill_collected_aftermath(
+                self.results,
+                self.meta,
+                self.keys,
+                halt=self.halt,
+                timeout=self.timeout,
+                total=self.total,
+                failures=self.failures,
+                max_errors=self.max_errors,
+                unresolved=list(self.in_flight.values()) + unstarted_indices,
+                deferred_heap=self.aq.deferred_heap,
+                key_queues=self.aq.key_queues.values(),
+            )
+        finally:
+            await self._cleanup()
+
+        return ParallelResult(
+            self.results,
+            status=self.halt.status,
+            meta=self.meta,
+            keys=self.keys,
+            stop_error=self.halt.error,
+        )
+
+    def _report(self) -> None:
+        if self.on_progress:
+            self.on_progress(self.completed, _progress_total(self.total, self.results))
+
+    def _report_result(self, idx: int) -> None:
+        if self.on_result:
+            attempts, duration = self.meta[idx]
+            self.on_result(
+                _stored_item_result(
+                    idx, self.results[idx], attempts, duration, key=self.keys[idx]
+                )
+            )
+
+    def _abort_probe(self, idx: int) -> None:
+        if self.breaker is not None and idx in self.breaker_probe:
+            bkey_p, is_p = self.breaker_probe.pop(idx)
+            if is_p:
+                self.breaker._on_probe_aborted(bkey_p)
+
+    def _mark_bailout(self, idx: int) -> None:
+        if self.halt.timed_out:
+            assert self.timeout is not None
+            self.results[idx] = _timeout_failure(self.timeout, idx)
+        elif self.halt.aborted:
+            reason = (
+                f"aborted by stop_on ({type(self.halt.error).__name__})"
+                if self.halt.error is not None
+                else (
+                    f"aborted after {self.failures} failures "
+                    f"(max_errors={self.max_errors})"
+                )
+            )
+            self.results[idx] = _Failure(Aborted(reason))
+        else:
+            self.results[idx] = _Failure(Cancelled("cancelled by StopToken"))
+
+    async def _run(
+        self, item: Any, idx: int, kkey: KeyType | None = None
+    ) -> _Outcome | None:
         """Run one item and enqueue its completion before returning.
 
         ``asyncio.wait`` returns an unordered set. Enqueuing here, on the
@@ -752,98 +912,103 @@ async def _async_collected_map(
         """
         task = asyncio.current_task()
         assert task is not None
-        ctx_token = _CURRENT_RUN.set(run_ctx)
+        ctx_token = _CURRENT_RUN.set(self.run_ctx)
         try:
-            async with semaphore:
-                if run_stop.stopped:
-                    completions.put_nowait((task, idx, None, None))
+            async with self.semaphore:
+                if self.run_stop.stopped:
+                    self.completions.put_nowait(
+                        _Completion("payload", idx=idx, handle=task)
+                    )
                     return None
-                virtual_deadline = deadline if eff_clock is not _SYSTEM_CLOCK else None
-                if virtual_deadline is not None and eff_clock.now() >= virtual_deadline:
-                    halt.stop(RunStatus.TIMED_OUT)
-                    completions.put_nowait((task, idx, None, None))
+                virtual_deadline = (
+                    self.deadline if self.eff_clock is not _SYSTEM_CLOCK else None
+                )
+                if (
+                    virtual_deadline is not None
+                    and self.eff_clock.now() >= virtual_deadline
+                ):
+                    self.halt.stop(RunStatus.TIMED_OUT)
+                    self.completions.put_nowait(
+                        _Completion("payload", idx=idx, handle=task)
+                    )
                     return None
-                if limiter:
+                if self.limiter:
                     if virtual_deadline is not None:
-                        if not await limiter._wait_async_deadline(virtual_deadline):
-                            halt.stop(RunStatus.TIMED_OUT)
-                            completions.put_nowait((task, idx, None, None))
+                        if not await self.limiter._wait_async_deadline(
+                            virtual_deadline
+                        ):
+                            self.halt.stop(RunStatus.TIMED_OUT)
+                            self.completions.put_nowait(
+                                _Completion("payload", idx=idx, handle=task)
+                            )
                             return None
                     else:
-                        await limiter.wait_async()
-                if run_stop.stopped:
-                    completions.put_nowait((task, idx, None, None))
+                        await self.limiter.wait_async()
+                if self.run_stop.stopped:
+                    self.completions.put_nowait(
+                        _Completion("payload", idx=idx, handle=task)
+                    )
                     return None
-                if drain is not None:
-                    started.add(task)
+                if self.drain is not None:
+                    self.started.add(task)
                 try:
                     outcome = await _async_execute_outcome(
-                        fn,
+                        self.fn,
                         item,
-                        retry,
-                        task_timeout=task_timeout,
-                        limiter=limiter,
-                        breaker=breaker,
-                        clock=clock,
+                        self.retry,
+                        task_timeout=self.task_timeout,
+                        limiter=self.limiter,
+                        breaker=self.breaker,
+                        clock=self.clock,
                         deadline=virtual_deadline,
-                        stop_on=stop_on,
-                        halt=halt,
-                        stop=run_stop,
-                        stop_event=stop_event,
-                        keyed_limiter=keyed,
+                        stop_on=self.stop_on,
+                        halt=self.halt,
+                        stop=self.run_stop,
+                        stop_event=self.stop_event,
+                        keyed_limiter=self.keyed,
                         keyed_key=kkey,
                     )
                 except _VirtualTimeout:
-                    halt.stop(RunStatus.TIMED_OUT)
-                    completions.put_nowait((task, idx, None, None))
+                    self.halt.stop(RunStatus.TIMED_OUT)
+                    self.completions.put_nowait(
+                        _Completion("payload", idx=idx, handle=task)
+                    )
                     return None
         except BaseException as exc:
-            completions.put_nowait((task, idx, None, exc))
+            self.completions.put_nowait(
+                _Completion("payload", idx=idx, handle=task, error=exc)
+            )
             raise
         finally:
             _CURRENT_RUN.reset(ctx_token)
-        completions.put_nowait((task, idx, outcome, None))
+        self.completions.put_nowait(
+            _Completion("payload", idx=idx, handle=task, outcome=outcome)
+        )
         if outcome.fatal and outcome.error is not None:
-            halt.stop(RunStatus.ABORTED, error=outcome.error)
+            self.halt.stop(RunStatus.ABORTED, error=outcome.error)
         return outcome
 
-    def _report() -> None:
-        if on_progress:
-            on_progress(completed, _progress_total(total, results))
-
-    def _report_result(idx: int) -> None:
-        if on_result:
-            attempts, duration = meta[idx]
-            on_result(
-                _stored_item_result(
-                    idx, results[idx], attempts, duration, key=keys[idx]
-                )
-            )
-
-    def _consume_completion(
-        event: tuple[
-            asyncio.Task[Any] | None,
-            int,
-            _Outcome | None,
-            BaseException | None,
-        ],
-    ) -> None:
-        nonlocal completed, failures
-        task, idx, outcome, infrastructure_error = event
-        if task is None:  # checkpoint hit
-            completed += 1
-            _report_result(idx)
-            _report()
+    def _consume_completion(self, event: _Completion) -> None:
+        if event.kind == "inline":  # checkpoint hit or breaker skip
+            self.completed += 1
+            self._report_result(event.idx)
+            self._report()
             return
 
-        if task not in in_flight:
-            started.discard(task)
+        task = event.handle
+        idx = event.idx
+        outcome: _Outcome | None = event.outcome
+        infrastructure_error = event.error
+
+        if task not in self.in_flight:
+            self.started.discard(task)
             return
-        in_flight.pop(task, None)
-        started.discard(task)
-        if keyed is not None and idx in keyed_in_flight:
-            keyed._release(keyed_in_flight.pop(idx))
-        orig_item = item_payloads.pop(idx, _MISSING)
+        self.in_flight.pop(task, None)
+        self.started.discard(task)
+        if self.keyed is not None and idx in self.keyed_in_flight:
+            self.keyed._release(self.keyed_in_flight.pop(idx))
+        orig_item = self.item_payloads.pop(idx, _MISSING)
+
         error: Exception | None
         if infrastructure_error is not None:
             # Mark an infrastructure exception retrieved; task failures from
@@ -852,420 +1017,368 @@ async def _async_collected_map(
             if not isinstance(infrastructure_error, Exception):
                 raise infrastructure_error
             error = infrastructure_error
-            meta[idx] = (1, 0.0)
+            self.meta[idx] = (1, 0.0)
         elif outcome is None:
             # Bailout before/during execution (virtual-clock timeout or
             # run_stop fired while queued): mark uniformly and release probe.
-            if halt.timed_out:
-                assert timeout is not None
-                results[idx] = _timeout_failure(timeout, idx)
-            elif halt.aborted:
-                reason = (
-                    f"aborted by stop_on ({type(halt.error).__name__})"
-                    if halt.error is not None
-                    else f"aborted after {failures} failures (max_errors={max_errors})"
-                )
-                results[idx] = _Failure(Aborted(reason))
-            else:
-                results[idx] = _Failure(Cancelled("cancelled by StopToken"))
-            if breaker is not None and idx in breaker_probe:
-                bkey_p, is_p = breaker_probe.pop(idx)
-                if is_p:
-                    breaker._on_probe_aborted(bkey_p)
+            self._mark_bailout(idx)
+            self._abort_probe(idx)
             return
         elif outcome.deferred_until is not None:
-            if breaker is not None and idx in breaker_probe:
-                bkey_p, is_p = breaker_probe.pop(idx)
-                if is_p:
-                    breaker._on_probe_aborted(bkey_p)
-            starved = aq.record_defer(
+            self._abort_probe(idx)
+            starved = self.aq.record_defer(
                 idx,
                 orig_item,
                 outcome.deferred_until,
                 outcome.deferred_reason,
-                max_deferrals,
+                self.max_deferrals,
             )
             if starved is not None:
-                meta[idx] = (0, outcome.duration)
-                results[idx] = _Failure(starved)
-                failures += 1
-                if max_errors is not None and failures >= max_errors:
-                    halt.stop(RunStatus.ABORTED)
-                completed += 1
-                _report_result(idx)
-                _report()
+                self.meta[idx] = (0, outcome.duration)
+                self.results[idx] = _Failure(starved)
+                self.failures += 1
+                if self.max_errors is not None and self.failures >= self.max_errors:
+                    self.halt.stop(RunStatus.ABORTED)
+                self.completed += 1
+                self._report_result(idx)
+                self._report()
             return
         else:
             error = outcome.error
-            meta[idx] = (outcome.attempts, outcome.duration)
+            self.meta[idx] = (outcome.attempts, outcome.duration)
+
         if error is not None:
             if outcome is not None and outcome.fatal:
-                if breaker is not None and idx in breaker_probe:
-                    bkey_p, is_p = breaker_probe.pop(idx)
-                    if is_p:
-                        breaker._on_probe_aborted(bkey_p)
-                results[idx] = _Failure(error)
-                failures += 1
-                halt.stop(RunStatus.ABORTED, error=error)
+                self._abort_probe(idx)
+                self.results[idx] = _Failure(error)
+                self.failures += 1
+                self.halt.stop(RunStatus.ABORTED, error=error)
             elif outcome is not None and outcome.stopped:
-                if breaker is not None and idx in breaker_probe:
-                    bkey_p, is_p = breaker_probe.pop(idx)
-                    if is_p:
-                        breaker._on_probe_aborted(bkey_p)
-                results[idx] = _Failure(error)
-                halt.stop(RunStatus.CANCELLED)
+                self._abort_probe(idx)
+                self.results[idx] = _Failure(error)
+                self.halt.stop(RunStatus.CANCELLED)
                 return
             else:
-                if breaker is not None and idx in breaker_probe:
-                    bkey_p, is_p = breaker_probe.pop(idx)
-                    breaker._on_exception(
+                if self.breaker is not None and idx in self.breaker_probe:
+                    bkey_p, is_p = self.breaker_probe.pop(idx)
+                    self.breaker._on_exception(
                         bkey_p,
                         error,
                         is_probe=is_p,
                         refused=outcome.refused if outcome is not None else False,
                     )
-                results[idx] = _Failure(error)
-                failures += 1
-                if max_errors is not None and failures >= max_errors:
-                    halt.stop(RunStatus.ABORTED)
+                self.results[idx] = _Failure(error)
+                self.failures += 1
+                if self.max_errors is not None and self.failures >= self.max_errors:
+                    self.halt.stop(RunStatus.ABORTED)
         else:
             assert outcome is not None
-            if breaker is not None and idx in breaker_probe:
-                bkey_p, is_p = breaker_probe.pop(idx)
-                breaker._on_success(bkey_p, is_probe=is_p)
-            results[idx] = outcome.value
-            if store is not None:
-                store.put(idx, results[idx])
-        completed += 1
-        _report_result(idx)
-        _report()
+            if self.breaker is not None and idx in self.breaker_probe:
+                bkey_p, is_p = self.breaker_probe.pop(idx)
+                self.breaker._on_success(bkey_p, is_probe=is_p)
+            self.results[idx] = outcome.value
+            if self.store is not None:
+                self.store.put(idx, self.results[idx])
+        self.completed += 1
+        self._report_result(idx)
+        self._report()
 
-    def _drain_completions() -> int:
+    def _drain_completions(self) -> int:
         drained = 0
         while True:
             try:
-                event = completions.get_nowait()
+                event = self.completions.get_nowait()
             except asyncio.QueueEmpty:
                 return drained
-            _consume_completion(event)
+            self._consume_completion(event)
             drained += 1
 
-    def _launch_async_item(idx: int, item: Any, kkey: KeyType | None) -> bool:
+    def _launch_item(self, idx: int, item: Any, kkey: KeyType | None) -> bool:
         try:
-            if breaker is not None:
-                bkey = breaker._extract_key(item)
-                allowed, is_probe = breaker._admit(bkey)
+            if self.breaker is not None:
+                bkey = self.breaker._extract_key(item)
+                allowed, is_probe = self.breaker._admit(bkey)
                 if not allowed:
-                    if keyed is not None and kkey is not None:
-                        keyed._release(kkey)
-                    results[idx] = _Failure(
+                    if self.keyed is not None and kkey is not None:
+                        self.keyed._release(kkey)
+                    self.results[idx] = _Failure(
                         Skipped(_format_breaker_reason(bkey), key=bkey)
                     )
-                    completions.put_nowait((None, idx, None, None))
-                    _drain_completions()
+                    self.completions.put_nowait(_Completion("inline", idx=idx))
+                    self._drain_completions()
                     return False
-                breaker_probe[idx] = (bkey, is_probe)
-            item_payloads[idx] = item
-            if keyed is not None and kkey is not None:
-                keyed_in_flight[idx] = kkey
-            task = asyncio.create_task(_run(item, idx, kkey))
-            in_flight[task] = idx
+                self.breaker_probe[idx] = (bkey, is_probe)
+            self.item_payloads[idx] = item
+            if self.keyed is not None and kkey is not None:
+                self.keyed_in_flight[idx] = kkey
+            task = asyncio.create_task(self._run(item, idx, kkey))
+            self.in_flight[task] = idx
             return True
         except BaseException:
-            if keyed is not None and kkey is not None:
-                keyed_in_flight.pop(idx, None)
-                keyed._release(kkey)
+            if self.keyed is not None and kkey is not None:
+                self.keyed_in_flight.pop(idx, None)
+                self.keyed._release(kkey)
             raise
 
-    async def _submit_next() -> bool:
-        nonlocal completed, source_exhausted
-        aq.next_wake = None
-        aq.has_in_flight_blocked = False
-        if source_exhausted and not aq.has_waiting:
+    async def _pull_source(self) -> Any:
+        """Pull the next item from the source, racing against ``stop_task``.
+
+        Always cancels and awaits the inner ``pull`` task if cancelled (e.g.
+        by ``asyncio.timeout``) so the async source never advances after a
+        timed-out run returns.
+        """
+        if self.stop_task is None:
+            try:
+                return await anext(self.source)
+            except StopAsyncIteration:
+                return _SOURCE_EXHAUSTED
+        pull = asyncio.ensure_future(_pull_once(self.source))
+        try:
+            race: set[asyncio.Task[Any]] = {pull, self.stop_task}
+            await asyncio.wait(race, return_when=asyncio.FIRST_COMPLETED)
+            if not pull.done():
+                self.halt.stop(RunStatus.CANCELLED)
+                return _MISSING
+            return pull.result()
+        finally:
+            if not pull.done():
+                pull.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await pull
+
+    async def _submit_next(self, *, allow_pull: bool = True) -> bool:
+        self.aq.next_wake = None
+        self.aq.has_in_flight_blocked = False
+        if self.source_exhausted and not self.aq.has_waiting:
             return False
-        if run_stop.stopped:
-            halt.stop(RunStatus.CANCELLED)
+        if self.run_stop.stopped:
+            self.halt.stop(RunStatus.CANCELLED)
             return False
-        if deadline is not None and eff_clock.now() >= deadline:
-            halt.stop(RunStatus.TIMED_OUT)
+        if self.deadline is not None and self.eff_clock.now() >= self.deadline:
+            self.halt.stop(RunStatus.TIMED_OUT)
             return False
 
         # 1. Re-admit ready deferred items.
-        now = eff_clock.now()
-        while aq.deferred_heap and aq.deferred_heap[0][0] <= now:
-            _u, d_idx, d_item, _dc, _dr = heapq.heappop(aq.deferred_heap)
-            if keyed is not None:
-                dk = keyed._extract_key(d_item)
-                if dk not in aq.key_queues:
-                    adm, _del = await keyed._try_admit_async(dk)
+        now = self.eff_clock.now()
+        while self.aq.deferred_heap and self.aq.deferred_heap[0][0] <= now:
+            _u, d_idx, d_item, _dc, _dr = heapq.heappop(self.aq.deferred_heap)
+            if self.keyed is not None:
+                dk = self.keyed._extract_key(d_item)
+                if dk not in self.aq.key_queues:
+                    adm, _del = await self.keyed._try_admit_async(dk)
                     if adm:
-                        if _launch_async_item(d_idx, d_item, dk):
+                        if self._launch_item(d_idx, d_item, dk):
                             return True
-                        if halt.stopped:
+                        if self.halt.stopped:
                             return False
                         continue
-                aq.enqueue_key(dk, d_idx, d_item)
+                self.aq.enqueue_key(dk, d_idx, d_item)
             else:
-                if _launch_async_item(d_idx, d_item, None):
+                if self._launch_item(d_idx, d_item, None):
                     return True
-                if halt.stopped:
+                if self.halt.stopped:
                     return False
 
         # 2. Check queued keys ONCE per _submit_next call in per-key FIFO order.
         earliest_delay = math.inf
-        if keyed is not None and aq.key_queues:
-            for kkey in list(aq.key_queues.keys()):
-                while kkey in aq.key_queues:
-                    adm, delay = await keyed._try_admit_async(kkey)
+        if self.keyed is not None and self.aq.key_queues:
+            for kkey in list(self.aq.key_queues.keys()):
+                while kkey in self.aq.key_queues:
+                    adm, delay = await self.keyed._try_admit_async(kkey)
                     if adm:
-                        q_idx, q_item = aq.dequeue_key(kkey)
-                        if _launch_async_item(q_idx, q_item, kkey):
+                        q_idx, q_item = self.aq.dequeue_key(kkey)
+                        if self._launch_item(q_idx, q_item, kkey):
                             return True
-                        if halt.stopped:
+                        if self.halt.stopped:
                             return False
                         continue
                     if math.isinf(delay):
-                        aq.has_in_flight_blocked = True
+                        self.aq.has_in_flight_blocked = True
                     elif delay < earliest_delay:
                         earliest_delay = delay
                     break
 
         # 3. Pull from source while we have lookahead room (no O(K*N) rescan).
-        while not source_exhausted and (
-            keyed is None or aq.buffered_count < max_buffered
+        while (
+            allow_pull
+            and not self.source_exhausted
+            and (self.keyed is None or self.aq.buffered_count < self.max_buffered)
         ):
-            if run_stop.stopped:
-                halt.stop(RunStatus.CANCELLED)
+            if self.run_stop.stopped:
+                self.halt.stop(RunStatus.CANCELLED)
                 return False
-            if deadline is not None and eff_clock.now() >= deadline:
-                halt.stop(RunStatus.TIMED_OUT)
+            if self.deadline is not None and self.eff_clock.now() >= self.deadline:
+                self.halt.stop(RunStatus.TIMED_OUT)
                 return False
 
-            if stop_task is None:
-                try:
-                    item = await anext(source)
-                except StopAsyncIteration:
-                    source_exhausted = True
-                    break
-            else:
-                pull = asyncio.ensure_future(_pull_once(source))
-                race: set[asyncio.Task[Any]] = {pull, stop_task}
-                await asyncio.wait(race, return_when=asyncio.FIRST_COMPLETED)
-                if not pull.done():
-                    pull.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await pull
-                    halt.stop(RunStatus.CANCELLED)
-                    return False
-                item = pull.result()
-                if item is _SOURCE_EXHAUSTED:
-                    source_exhausted = True
-                    break
+            item = await self._pull_source()
+            if item is _MISSING:
+                return False
+            if item is _SOURCE_EXHAUSTED:
+                self.source_exhausted = True
+                break
 
-            idx = len(results)
-            results.append(_PENDING)
-            meta.append((0, 0.0))
+            idx = len(self.results)
+            self.results.append(_PENDING)
+            self.meta.append((0, 0.0))
             cached: tuple[Any] | None = None
             checkpoint_item_key: str | int | bytes | None = None
-            if store is not None:
-                cached, checkpoint_item_key = store.lookup(idx, item)
-            if item_key is None or item_key is checkpoint_key:
+            if self.store is not None:
+                cached, checkpoint_item_key = self.store.lookup(idx, item)
+            if self.item_key is None or self.item_key is self.checkpoint_key:
                 key = checkpoint_item_key
             else:
-                key = _validate_item_key(item_key(item))
-            keys.append(key)
+                key = _validate_item_key(self.item_key(item))
+            self.keys.append(key)
             if cached is not None:
-                results[idx] = cached[0]
-                completions.put_nowait((None, idx, None, None))
-                _drain_completions()
-                if halt.stopped:
+                self.results[idx] = cached[0]
+                self.completions.put_nowait(_Completion("inline", idx=idx))
+                self._drain_completions()
+                if self.halt.stopped:
                     return False
                 continue
-            if run_stop.stopped:
-                if halt.timed_out:
-                    assert timeout is not None
-                    results[idx] = _timeout_failure(timeout, idx)
-                elif halt.aborted:
-                    abort_reason = (
-                        f"aborted by stop_on ({type(halt.error).__name__})"
-                        if halt.error is not None
-                        else (
-                            f"aborted after {failures} failures "
-                            f"(max_errors={max_errors})"
-                        )
-                    )
-                    results[idx] = _Failure(Aborted(abort_reason))
-                else:
-                    results[idx] = _Failure(Cancelled("cancelled by StopToken"))
-                halt.stop(RunStatus.CANCELLED)
+            if self.run_stop.stopped:
+                self._mark_bailout(idx)
+                self.halt.stop(RunStatus.CANCELLED)
                 return False
-            if deadline is not None and eff_clock.now() >= deadline:
-                assert timeout is not None
-                results[idx] = _timeout_failure(timeout, idx)
-                halt.stop(RunStatus.TIMED_OUT)
+            if self.deadline is not None and self.eff_clock.now() >= self.deadline:
+                assert self.timeout is not None
+                self.results[idx] = _timeout_failure(self.timeout, idx)
+                self.halt.stop(RunStatus.TIMED_OUT)
                 return False
 
-            if keyed is not None:
-                kkey = keyed._extract_key(item)
-                if kkey not in aq.key_queues:
-                    adm, delay = await keyed._try_admit_async(kkey)
+            if self.keyed is not None:
+                kkey = self.keyed._extract_key(item)
+                if kkey not in self.aq.key_queues:
+                    adm, delay = await self.keyed._try_admit_async(kkey)
                     if adm:
-                        if _launch_async_item(idx, item, kkey):
+                        if self._launch_item(idx, item, kkey):
                             return True
-                        if halt.stopped:
+                        if self.halt.stopped:
                             return False
                         continue
                     if math.isinf(delay):
-                        aq.has_in_flight_blocked = True
+                        self.aq.has_in_flight_blocked = True
                     elif delay < earliest_delay:
                         earliest_delay = delay
-                aq.enqueue_key(kkey, idx, item)
+                self.aq.enqueue_key(kkey, idx, item)
                 continue
 
-            if _launch_async_item(idx, item, None):
+            if self._launch_item(idx, item, None):
                 return True
-            if halt.stopped:
+            if self.halt.stopped:
                 return False
 
-        aq.update_next_wake(eff_clock.now(), earliest_delay)
+        self.aq.update_next_wake(self.eff_clock.now(), earliest_delay)
         return False
 
-    async def _drive() -> None:
+    async def _wait_when_idle(self) -> bool:
+        """Sleep until deferred/keyed work wakes up. Returns False when done."""
+        if not self.aq.has_waiting:
+            return False
+        if self.aq.has_in_flight_blocked and self.keyed is not None:
+            rem_budget = (
+                max(0.0, self.deadline - self.eff_clock.now())
+                if self.deadline is not None
+                else None
+            )
+            if rem_budget is not None and rem_budget <= 0:
+                self.halt.stop(RunStatus.TIMED_OUT)
+                return False
+            await self.keyed._wait_for_release_async(
+                rem_budget, stop_event=self.stop_event
+            )
+            return True
+        if self.aq.next_wake is not None:
+            if self.deadline is not None and self.aq.next_wake > self.deadline:
+                self.halt.stop(RunStatus.TIMED_OUT)
+                return False
+            sleep_for = max(0.0, self.aq.next_wake - self.eff_clock.now())
+            if await _sleep_until_or_stop(sleep_for, self.stop_task, self.eff_clock):
+                self.halt.stop(RunStatus.CANCELLED)
+                return False
+        return True
+
+    async def _drive(self) -> None:
         while True:
-            while not halt.stopped and len(in_flight) < window and await _submit_next():
-                pass
-            if halt.stopped:
-                break
-            if not in_flight:
-                if not aq.has_waiting:
+            while not self.halt.stopped and len(self.in_flight) < self.window:
+                can_pull = (
+                    len(self.in_flight) + len(self.aq.deferred_heap) < self.window
+                )
+                if not can_pull and not self.aq.has_waiting:
                     break
-                if aq.has_in_flight_blocked and keyed is not None:
-                    rem_budget = (
-                        max(0.0, deadline - eff_clock.now())
-                        if deadline is not None
-                        else None
-                    )
-                    if rem_budget is not None and rem_budget <= 0:
-                        halt.stop(RunStatus.TIMED_OUT)
-                        break
-                    await keyed._wait_for_release_async(
-                        rem_budget, stop_event=stop_event
-                    )
-                    continue
-                if aq.next_wake is not None:
-                    if deadline is not None and aq.next_wake > deadline:
-                        halt.stop(RunStatus.TIMED_OUT)
-                        break
-                    sleep_for = max(0.0, aq.next_wake - eff_clock.now())
-                    if await _sleep_until_or_stop(sleep_for, stop_task, eff_clock):
-                        halt.stop(RunStatus.CANCELLED)
-                        break
+                if not await self._submit_next(allow_pull=can_pull):
+                    break
+            if self.halt.stopped:
+                break
+            if not self.in_flight:
+                if not await self._wait_when_idle():
+                    break
                 continue
-            assert stop_task is not None
-            next_completion = asyncio.create_task(completions.get())
+            assert self.stop_task is not None
+            next_completion = asyncio.create_task(self.completions.get())
             wait_to = (
-                max(0.0, aq.next_wake - eff_clock.now())
-                if aq.next_wake is not None and eff_clock is _SYSTEM_CLOCK
+                max(0.0, self.aq.next_wake - self.eff_clock.now())
+                if self.aq.next_wake is not None and self.eff_clock is _SYSTEM_CLOCK
                 else None
             )
             try:
                 done, _pending = await asyncio.wait(
-                    {next_completion, stop_task},
+                    {next_completion, self.stop_task},
                     timeout=wait_to,
                     return_when=asyncio.FIRST_COMPLETED,
                 )
             except asyncio.CancelledError:
                 if next_completion.done() and not next_completion.cancelled():
-                    completions.put_nowait(next_completion.result())
+                    self.completions.put_nowait(next_completion.result())
                 raise
             finally:
                 if not next_completion.done():
                     next_completion.cancel()
                     with contextlib.suppress(asyncio.CancelledError):
                         await next_completion
-            stopped_now = stop_task in done
+            stopped_now = self.stop_task in done
             if next_completion in done:
-                _consume_completion(next_completion.result())
-                _drain_completions()
+                self._consume_completion(next_completion.result())
+                self._drain_completions()
             if stopped_now:
-                halt.stop(RunStatus.CANCELLED)
+                self.halt.stop(RunStatus.CANCELLED)
             if (
-                deadline is not None
-                and eff_clock.now() >= deadline
-                and (in_flight or aq.has_waiting or not source_exhausted)
+                self.deadline is not None
+                and self.eff_clock.now() >= self.deadline
+                and (self.in_flight or self.aq.has_waiting or not self.source_exhausted)
             ):
-                halt.stop(RunStatus.TIMED_OUT)
-            if halt.stopped:
+                self.halt.stop(RunStatus.TIMED_OUT)
+            if self.halt.stopped:
                 break
 
-    try:
-        if run_stop.stopped:
-            # Stop beats the clock — same ordering as every sync gate.
-            halt.stop(RunStatus.CANCELLED)
-        elif timeout is not None and timeout <= 0:
-            # Already expired: admit no work (asyncio.timeout alone
-            # cancels only at the first suspension point).
-            halt.stop(RunStatus.TIMED_OUT)
-        elif timeout is not None and eff_clock is _SYSTEM_CLOCK:
-            scope = asyncio.timeout(timeout)
-            try:
-                async with scope:
-                    await _drive()
-            except TimeoutError:
-                # Only our own deadline is a timeout-stop. A TimeoutError
-                # raised by the source iterator itself is an input error
-                # and must propagate, not be repackaged as expiry.
-                if not scope.expired():
-                    raise
-                halt.stop(RunStatus.TIMED_OUT)
-        else:
-            await _drive()
-
+    async def _drain_in_flight(self) -> list[int]:
+        """Cancel queued tasks and give already-started tasks up to ``drain`` s."""
+        assert self.drain is not None
         unstarted_indices: list[int] = []
-        if halt.stopped:
-            _drain_completions()
-            if drain is not None and in_flight:
-                # Cancel tasks still queued on semaphore/limiter; give
-                # already-started tasks up to `drain` seconds to finish cleanly.
-                to_cancel = [t for t in list(in_flight) if t not in started]
-                for t in to_cancel:
-                    unstarted_indices.append(in_flight.pop(t))
-                    t.cancel()
-                if to_cancel:
-                    await asyncio.gather(*to_cancel, return_exceptions=True)
-                if in_flight and drain > 0:
-                    await asyncio.wait(set(in_flight), timeout=drain)
-                _drain_completions()
+        to_cancel = [t for t in list(self.in_flight) if t not in self.started]
+        for t in to_cancel:
+            unstarted_indices.append(self.in_flight.pop(t))
+            t.cancel()
+        if to_cancel:
+            await asyncio.gather(*to_cancel, return_exceptions=True)
+        if self.in_flight and self.drain > 0:
+            await asyncio.wait(set(self.in_flight), timeout=self.drain)
+        self._drain_completions()
+        return unstarted_indices
 
-        _fill_collected_aftermath(
-            results,
-            meta,
-            keys,
-            halt=halt,
-            timeout=timeout,
-            total=total,
-            failures=failures,
-            max_errors=max_errors,
-            unresolved=list(in_flight.values()) + unstarted_indices,
-            deferred_heap=aq.deferred_heap,
-            key_queues=aq.key_queues.values(),
-        )
-    finally:
-        if keyed is not None:
-            keyed._release_all(keyed_in_flight)
-        if breaker is not None and breaker_probe:
-            for bkey_p, is_p in list(breaker_probe.values()):
+    async def _cleanup(self) -> None:
+        if self.keyed is not None:
+            self.keyed._release_all(self.keyed_in_flight)
+        if self.breaker is not None and self.breaker_probe:
+            for bkey_p, is_p in list(self.breaker_probe.values()):
                 if is_p:
-                    breaker._on_probe_aborted(bkey_p)
-            breaker_probe.clear()
-        await _detach_async_stop(unregister, stop_task)
-        await _cancel_tasks(in_flight)
-        if store is not None:
-            store.close()
-
-    return ParallelResult(
-        results, status=halt.status, meta=meta, keys=keys, stop_error=halt.error
-    )
+                    self.breaker._on_probe_aborted(bkey_p)
+            self.breaker_probe.clear()
+        await _detach_async_stop(self.unregister, self.stop_task)
+        await _cancel_tasks(self.in_flight)
+        if self.store is not None:
+            self.store.close()
 
 
 async def async_parallel_starmap[R](
@@ -1539,7 +1652,7 @@ async def async_parallel_iter[T, R](
             and not halt.stopped
             and not run_stop.stopped
             and (max_errors is None or failures < max_errors)
-            and len(in_flight) + len(buffered) < window
+            and len(in_flight) + len(buffered) + len(aq.deferred_heap) < window
             and (keyed is None or aq.buffered_count < max_buffered)
         ):
             pull = asyncio.create_task(_pull_once())
@@ -1665,7 +1778,6 @@ async def async_parallel_iter[T, R](
                         )
                         if starved is None:
                             continue
-                        keys.pop(idx, None)
                         result = ItemResult(
                             idx,
                             error=starved,
@@ -1675,16 +1787,17 @@ async def async_parallel_iter[T, R](
                         )
                     elif outcome.stopped and not outcome.fatal:
                         keys.pop(idx, None)
+                        aq.clear_defer(idx)
                         continue
                     else:
-                        keys.pop(idx, None)
                         if outcome.fatal and outcome.error is not None:
                             fatal_indices.add(idx)
                             halt.stop(RunStatus.ABORTED, error=outcome.error)
                         result = _item_result(idx, outcome, key=key)
                 except Exception as exc:
-                    keys.pop(idx, None)
                     result = ItemResult(idx, error=exc, key=key)
+                keys.pop(idx, None)
+                aq.clear_defer(idx)
                 if not result.ok:
                     failures += 1
                 completed += 1

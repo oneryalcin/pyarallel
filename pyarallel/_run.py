@@ -17,7 +17,8 @@ import math
 import threading
 from collections import OrderedDict, deque
 from collections.abc import Callable, Iterable
-from typing import Any
+from dataclasses import dataclass
+from typing import Any, Literal
 
 from .result import (
     _PENDING,
@@ -190,6 +191,23 @@ def _stop_outcome_error(halt: _RunStop | None, msg: str) -> Exception:
     return Cancelled(msg)
 
 
+@dataclass(slots=True, frozen=True)
+class _Completion:
+    """One event on a collected driver's completion queue.
+
+    Replaces untyped 4-tuple sentinels with explicit kinds: ``"wake"``
+    (stop wakeup), ``"inline"`` (checkpoint hit or ``KeyedBreaker`` skip),
+    ``"payload"`` (worker outcome), and ``"future"`` (process/interpreter
+    ``Future`` completion).
+    """
+
+    kind: Literal["wake", "inline", "payload", "future"]
+    idx: int = -1
+    handle: Any = None
+    outcome: Any = None
+    error: BaseException | None = None
+
+
 class _AdmissionQueue:
     """Pure I/O-free deferral heap and per-key queue state shared by engines.
 
@@ -234,6 +252,10 @@ class _AdmissionQueue:
             return Starved(dcount, reason)
         heapq.heappush(self.deferred_heap, (until, idx, item, dcount, reason))
         return None
+
+    def clear_defer(self, idx: int) -> None:
+        """Drop per-item deferral count once *idx* reaches a terminal outcome."""
+        self.defer_counts.pop(idx, None)
 
     def enqueue_key(self, kkey: Any, idx: int, item: Any) -> None:
         """Append *(idx, item)* to *kkey*'s FIFO queue."""

@@ -28,7 +28,6 @@ import signal
 import sys
 import threading
 import time
-from collections import OrderedDict, deque
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import (
     FIRST_COMPLETED,
@@ -49,6 +48,7 @@ from ._procexec import (
 from ._run import (
     StopOn,
     _AdmissionQueue,
+    _Completion,
     _fill_collected_aftermath,
     _matches_stop_on,
     _progress_total,
@@ -905,7 +905,7 @@ def parallel_map[T, R](
                 worker_init=worker_init,
             )
 
-        return _collected_map(
+        return _SyncCollectedRun(
             fn,
             items,
             workers=workers,
@@ -931,216 +931,342 @@ def parallel_map[T, R](
             max_deferrals=max_deferrals,
             worker_init=worker_init,
             max_tasks_per_worker=max_tasks_per_worker,
+        ).run()
+
+
+class _SyncCollectedRun:
+    """Slotted per-run driver for ``parallel_map`` / ``parallel_starmap``.
+
+    Bounded admission through a window: input is consumed lazily, at most
+    ``window`` items are unresolved at once, and the source is never touched
+    after a stop. Each lifecycle phase is a focused method rather than a
+    nested closure mutating ``nonlocal`` state.
+    """
+
+    __slots__ = (
+        "executor",
+        "timeout",
+        "on_progress",
+        "on_result",
+        "item_key",
+        "checkpoint_key",
+        "max_errors",
+        "drain",
+        "sigint_stop",
+        "breaker",
+        "max_deferrals",
+        "keyed",
+        "eff_clock",
+        "bucket",
+        "run_stop",
+        "run_ctx",
+        "halt",
+        "task_fn",
+        "window",
+        "total",
+        "source",
+        "results",
+        "meta",
+        "keys",
+        "in_flight",
+        "breaker_probe",
+        "keyed_in_flight",
+        "aq",
+        "max_buffered",
+        "item_payloads",
+        "source_exhausted",
+        "completions",
+        "unregister_stop",
+        "future_by_idx",
+        "publication",
+        "published",
+        "completed",
+        "failures",
+        "deadline",
+        "sweep_mid_fill",
+        "store",
+        "pool",
+    )
+
+    def __init__(
+        self,
+        fn: Callable[..., Any],
+        items: Iterable[Any],
+        *,
+        workers: int | None,
+        executor: ExecutorType,
+        rate_limit: Limiter | KeyedLimiter | RateLimit | float | None,
+        timeout: float | None,
+        on_progress: Callable[[int, int], None] | None,
+        on_result: Callable[[ItemResult[Any]], None] | None,
+        window_size: int | None,
+        retry: Retry | None,
+        item_key: Callable[[Any], str | int | bytes] | None,
+        checkpoint: str | Path | None,
+        checkpoint_key: Callable[[Any], str | int | bytes] | None,
+        checkpoint_version: Any,
+        max_errors: int | None,
+        stop_on: StopOn | None,
+        stop: StopToken | None,
+        caller_stop: StopToken | None,
+        drain: float | None,
+        sigint_stop: bool,
+        breaker: KeyedBreaker | None,
+        clock: Clock | None,
+        max_deferrals: int,
+        worker_init: Callable[[], None] | None,
+        max_tasks_per_worker: int | None,
+    ) -> None:
+        self.executor = executor
+        self.timeout = timeout
+        self.on_progress = on_progress
+        self.on_result = on_result
+        self.item_key = item_key
+        self.checkpoint_key = checkpoint_key
+        self.max_errors = max_errors
+        self.drain = drain
+        self.sigint_stop = sigint_stop
+        self.breaker = breaker
+        self.max_deferrals = max_deferrals
+
+        self.keyed = rate_limit if isinstance(rate_limit, KeyedLimiter) else None
+        self.eff_clock = (
+            clock
+            if clock is not None
+            else (self.keyed._clock if self.keyed is not None else _SYSTEM_CLOCK)
+        )
+        self.bucket = _as_limiter(rate_limit, clock=clock)
+        self.run_stop = stop if stop is not None else StopToken()
+        self.run_ctx = RunContext(
+            limiter=self.bucket, token=self.run_stop, caller_stop=caller_stop
+        )
+        self.halt = _RunStop(on_stop=self.run_ctx.stop)
+        self.task_fn = _build_task_fn(
+            fn,
+            executor,
+            retry,
+            self.bucket,
+            self.run_stop,
+            breaker,
+            clock,
+            stop_on,
+            self.halt,
+            keyed_limiter=self.keyed,
+        )
+        self.window = (
+            window_size
+            if window_size is not None
+            else 2 * _effective_workers(workers, executor)
+        )
+        self.total = _total_if_known(items)
+        self.source = iter(items)
+        self.results: list[Any] = []
+        self.meta: list[tuple[int, float]] = []
+        self.keys: list[str | int | bytes | None] = []
+        self.in_flight: dict[Future[_Outcome], int] = {}
+        self.breaker_probe: dict[int, tuple[str | int | bytes, bool]] = {}
+        self.keyed_in_flight: dict[int, KeyType] = {}
+        self.aq = _AdmissionQueue()
+        self.max_buffered = max(self.window * 64, 4096)
+        self.item_payloads: dict[int, Any] = {}
+        self.source_exhausted = False
+        self.completions: queue.Queue[_Completion] = queue.Queue()
+        self.unregister_stop: Callable[[], None] | None = None
+        self.future_by_idx: dict[int, Future[_Outcome]] = {}
+        self.publication = threading.Condition()
+        self.published: set[Future[_Outcome]] = set()
+        self.completed = 0
+        self.failures = 0
+        self.deadline = (
+            (self.eff_clock.now() + timeout) if timeout is not None else None
+        )
+        self.sweep_mid_fill = (
+            max_errors is not None
+            or stop_on is not None
+            or self.bucket is not None
+            or breaker is not None
+        )
+        self.store = (
+            _open_checkpoint(checkpoint, fn, checkpoint_key, checkpoint_version)
+            if checkpoint is not None
+            else None
+        )
+        try:
+            self.pool = _make_pool(executor, workers, worker_init, max_tasks_per_worker)
+        except BaseException:
+            if self.store is not None:
+                self.store.close()
+            raise
+
+    def run(self) -> ParallelResult[Any]:
+        """Execute the full admission → wait → drain → aftermath lifecycle."""
+        try:
+            self.unregister_stop = self.run_stop._register(
+                lambda: self.completions.put(_Completion("wake"))
+            )
+            while True:
+                if self.run_stop.stopped:
+                    self.halt.stop(RunStatus.CANCELLED)
+                    break
+                if self.deadline is not None and self.eff_clock.now() >= self.deadline:
+                    self.halt.stop(RunStatus.TIMED_OUT)
+                    break
+                while not self.halt.stopped and len(self.in_flight) < self.window:
+                    can_pull = (
+                        len(self.in_flight) + len(self.aq.deferred_heap) < self.window
+                    )
+                    if not can_pull and not self.aq.has_waiting:
+                        break
+                    if not self._submit_next(allow_pull=can_pull):
+                        break
+                    if self.sweep_mid_fill:
+                        self._drain_completions()
+                if self.halt.stopped:
+                    break
+                if self.run_stop.stopped:
+                    self.halt.stop(RunStatus.CANCELLED)
+                    break
+                if not self.in_flight:
+                    if not self._wait_when_idle():
+                        break
+                    continue
+                event = self._wait_for_completion()
+                if event is not None:
+                    self._consume_completion(event)
+                    self._drain_completions()
+                if self.halt.stopped:
+                    break
+
+            unstarted = self._handle_stop_drain() if self.halt.stopped else []
+            _fill_collected_aftermath(
+                self.results,
+                self.meta,
+                self.keys,
+                halt=self.halt,
+                timeout=self.timeout,
+                total=self.total,
+                failures=self.failures,
+                max_errors=self.max_errors,
+                unresolved=list(self.in_flight.values()) + unstarted,
+                deferred_heap=self.aq.deferred_heap,
+                key_queues=self.aq.key_queues.values(),
+            )
+        finally:
+            self._cleanup()
+
+        return ParallelResult(
+            self.results,
+            status=self.halt.status,
+            meta=self.meta,
+            keys=self.keys,
+            stop_error=self.halt.error,
         )
 
+    def _report(self) -> None:
+        if self.on_progress:
+            self.on_progress(self.completed, _progress_total(self.total, self.results))
 
-def _collected_map(
-    fn: Callable[..., Any],
-    items: Iterable[Any],
-    *,
-    workers: int | None,
-    executor: ExecutorType,
-    rate_limit: Limiter | KeyedLimiter | RateLimit | float | None,
-    timeout: float | None,
-    on_progress: Callable[[int, int], None] | None,
-    on_result: Callable[[ItemResult[Any]], None] | None,
-    window_size: int | None,
-    retry: Retry | None,
-    item_key: Callable[[Any], str | int | bytes] | None,
-    checkpoint: str | Path | None,
-    checkpoint_key: Callable[[Any], str | int | bytes] | None,
-    checkpoint_version: Any = None,
-    max_errors: int | None,
-    stop_on: StopOn | None = None,
-    stop: StopToken | None = None,
-    caller_stop: StopToken | None = None,
-    drain: float | None = None,
-    sigint_stop: bool = False,
-    breaker: KeyedBreaker | None = None,
-    clock: Clock | None = None,
-    max_deferrals: int = 12,
-    worker_init: Callable[[], None] | None = None,
-    max_tasks_per_worker: int | None = None,
-) -> ParallelResult[Any]:
-    """The collected-map engine: bounded admission through a window.
-
-    One engine for every non-sequential collected map. Input is
-    consumed lazily, at most ``window`` items are unresolved at any
-    moment, and the source is never touched after a stop. The window
-    is also what makes ``max_errors`` cheap: a dead API costs the
-    abort-trigger point plus one window, not thousands of upfront
-    submissions. Keeping the window small is deliberate: it bounds
-    admission and the completion FIFO while preserving the O(n) driver
-    behavior benchmarked in the v0.6 plan.
-    """
-    keyed = rate_limit if isinstance(rate_limit, KeyedLimiter) else None
-    eff_clock = (
-        clock
-        if clock is not None
-        else (keyed._clock if keyed is not None else _SYSTEM_CLOCK)
-    )
-    bucket = _as_limiter(rate_limit, clock=clock)
-    run_stop = stop if stop is not None else StopToken()
-    run_ctx = RunContext(limiter=bucket, token=run_stop, caller_stop=caller_stop)
-    halt = _RunStop(on_stop=run_ctx.stop)
-    task_fn = _build_task_fn(
-        fn,
-        executor,
-        retry,
-        bucket,
-        run_stop,
-        breaker,
-        clock,
-        stop_on,
-        halt,
-        keyed_limiter=keyed,
-    )
-    window = (
-        window_size
-        if window_size is not None
-        else 2 * _effective_workers(workers, executor)
-    )
-    total = _total_if_known(items)
-    source = iter(items)
-    results: list[Any] = []
-    # Per-index (attempts, duration), grown in lockstep with results.
-    # Default (0, 0.0) = "nothing ran this run" — the honest value a cache
-    # hit or truncation placeholder keeps; _absorb overwrites with the
-    # worker's real receipt.
-    meta: list[tuple[int, float]] = []
-    keys: list[str | int | bytes | None] = []
-    in_flight: dict[Future[_Outcome], int] = {}
-    breaker_probe: dict[int, tuple[str | int | bytes, bool]] = {}
-    keyed_in_flight: dict[int, KeyType] = {}
-    aq = _AdmissionQueue()
-    max_buffered = max(window * 64, 4096)
-    item_payloads: dict[int, Any] = {}
-    source_exhausted = False
-    # (future, index, outcome, infrastructure_error). Thread workers enqueue
-    # from inside the submitted callable, before their Future becomes done;
-    # process/interpreter workers enqueue from the Future callback. That makes
-    # a live completion visible before a later checkpoint hit even when the
-    # source observes Future.result() immediately.
-    completions: queue.Queue[
-        tuple[Future[_Outcome] | None, int, _Outcome | None, BaseException | None]
-    ] = queue.Queue()
-    unregister_stop: Callable[[], None] | None = None
-    future_by_idx: dict[int, Future[_Outcome]] = {}
-    publication = threading.Condition()
-    published: set[Future[_Outcome]] = set()
-    completed = 0
-    failures = 0
-    deadline = (eff_clock.now() + timeout) if timeout is not None else None
-
-    store = (
-        _open_checkpoint(checkpoint, fn, checkpoint_key, checkpoint_version)
-        if checkpoint is not None
-        else None
-    )
-    pool = _make_pool(executor, workers, worker_init, max_tasks_per_worker)
-
-    def _report() -> None:
-        if on_progress:
-            on_progress(completed, _progress_total(total, results))
-
-    def _report_result(idx: int) -> None:
-        if on_result:
-            attempts, duration = meta[idx]
-            on_result(
+    def _report_result(self, idx: int) -> None:
+        if self.on_result:
+            attempts, duration = self.meta[idx]
+            self.on_result(
                 _stored_item_result(
-                    idx, results[idx], attempts, duration, key=keys[idx]
+                    idx, self.results[idx], attempts, duration, key=self.keys[idx]
                 )
             )
 
-    def _consume_completion(
-        event: tuple[
-            Future[_Outcome] | None,
-            int,
-            _Outcome | None,
-            BaseException | None,
-        ],
-    ) -> None:
-        nonlocal completed
-        future, idx, outcome, infrastructure_error = event
-        if idx < 0:
-            # Stop wakeup sentinel from run_stop._register.
+    def _consume_completion(self, event: _Completion) -> None:
+        if event.kind == "wake":
             return
-        if future is None and outcome is None and infrastructure_error is None:
-            # Inline resolution (checkpoint hit or KeyedBreaker skip).
-            completed += 1
-            _report_result(idx)
-            _report()
+        idx = event.idx
+        if event.kind == "inline":
+            self.completed += 1
+            self._report_result(idx)
+            self._report()
             return
-        if future is None:
-            # Thread workers publish their outcome before returning, so the
-            # Future may not be done yet. Remove it by index and absorb the
-            # already-published payload directly.
-            submitted = future_by_idx.pop(idx)
-            in_flight.pop(submitted, None)
-            _absorb_payload(outcome, infrastructure_error, idx)
+        if event.kind == "payload":
+            submitted = self.future_by_idx.pop(idx)
+            self.in_flight.pop(submitted, None)
+            self._absorb_payload(event.outcome, event.error, idx)
             return
-        if future.cancelled() or future not in in_flight:
+        future: Future[_Outcome] = event.handle
+        if future.cancelled() or future not in self.in_flight:
             return
-        future_by_idx.pop(idx, None)
-        in_flight.pop(future, None)
-        _absorb(future, idx)
+        self.future_by_idx.pop(idx, None)
+        self.in_flight.pop(future, None)
+        with self.publication:
+            self.published.discard(future)
+        try:
+            outcome = future.result()
+        except Exception as exc:
+            self._absorb_payload(None, exc, idx)
+        else:
+            self._absorb_payload(outcome, None, idx)
 
-    def _drain_completions() -> int:
+    def _abort_probe(self, idx: int) -> None:
+        if self.breaker is not None and idx in self.breaker_probe:
+            bkey_p, is_p = self.breaker_probe.pop(idx)
+            if is_p:
+                self.breaker._on_probe_aborted(bkey_p)
+
+    def _drain_completions(self) -> int:
         drained = 0
         while True:
             try:
-                event = completions.get_nowait()
+                event = self.completions.get_nowait()
             except queue.Empty:
                 return drained
-            _consume_completion(event)
+            self._consume_completion(event)
             drained += 1
 
-    def _launch_item(idx: int, item: Any, kkey: KeyType | None) -> bool:
+    def _launch_item(self, idx: int, item: Any, kkey: KeyType | None) -> bool:
         """Apply breaker/global-limiter admission and submit *item* to the pool."""
         try:
-            if breaker is not None:
-                bkey = breaker._extract_key(item)
-                allowed, is_probe = breaker._admit(bkey)
+            if self.breaker is not None:
+                bkey = self.breaker._extract_key(item)
+                allowed, is_probe = self.breaker._admit(bkey)
                 if not allowed:
-                    if keyed is not None and kkey is not None:
-                        keyed._release(kkey)
-                    results[idx] = _Failure(
+                    if self.keyed is not None and kkey is not None:
+                        self.keyed._release(kkey)
+                    self.results[idx] = _Failure(
                         Skipped(_format_breaker_reason(bkey), key=bkey)
                     )
-                    completions.put((None, idx, None, None))
-                    _drain_completions()
+                    self.completions.put(_Completion("inline", idx=idx))
+                    self._drain_completions()
                     return False
-                breaker_probe[idx] = (bkey, is_probe)
-            if bucket is not None:
+                self.breaker_probe[idx] = (bkey, is_probe)
+            if self.bucket is not None:
                 budget = (
-                    max(0.0, deadline - eff_clock.now())
-                    if deadline is not None
+                    max(0.0, self.deadline - self.eff_clock.now())
+                    if self.deadline is not None
                     else None
                 )
-                stop_wait = run_stop._wait
-                if not bucket._wait_interruptible(timeout=budget, stop_wait=stop_wait):
-                    if breaker is not None and idx in breaker_probe:
-                        bkey_p, is_p = breaker_probe.pop(idx)
-                        if is_p:
-                            breaker._on_probe_aborted(bkey_p)
-                    if keyed is not None and kkey is not None:
-                        keyed._release(kkey)
-                    if run_stop.stopped:
-                        results[idx] = _Failure(
+                if not self.bucket._wait_interruptible(
+                    timeout=budget, stop_wait=self.run_stop._wait
+                ):
+                    self._abort_probe(idx)
+                    if self.keyed is not None and kkey is not None:
+                        self.keyed._release(kkey)
+                    if self.run_stop.stopped:
+                        self.results[idx] = _Failure(
                             _stop_outcome_error(
-                                halt, "cancelled while waiting for a rate-limit slot"
+                                self.halt,
+                                "cancelled while waiting for a rate-limit slot",
                             )
                         )
-                        halt.stop(RunStatus.CANCELLED)
+                        self.halt.stop(RunStatus.CANCELLED)
                     else:
-                        assert timeout is not None
-                        results[idx] = _timeout_failure(timeout, idx)
-                        halt.stop(RunStatus.TIMED_OUT)
+                        assert self.timeout is not None
+                        self.results[idx] = _timeout_failure(self.timeout, idx)
+                        self.halt.stop(RunStatus.TIMED_OUT)
                     return False
-            item_payloads[idx] = item
-            if keyed is not None and kkey is not None:
-                keyed_in_flight[idx] = kkey
-            if executor == "thread":
+            self.item_payloads[idx] = item
+            if self.keyed is not None and kkey is not None:
+                self.keyed_in_flight[idx] = kkey
+            if self.executor == "thread":
+                task_fn = self.task_fn
+                completions = self.completions
+                halt = self.halt
 
                 def _run_and_enqueue(
                     value: Any,
@@ -1154,464 +1280,359 @@ def _collected_map(
                             else task_fn(value)
                         )
                     except BaseException as exc:
-                        completions.put((None, item_idx, None, exc))
+                        completions.put(_Completion("payload", idx=item_idx, error=exc))
                         raise
-                    completions.put((None, item_idx, outcome, None))
+                    completions.put(
+                        _Completion("payload", idx=item_idx, outcome=outcome)
+                    )
                     if outcome.fatal and outcome.error is not None:
                         halt.stop(RunStatus.ABORTED, error=outcome.error)
                     return outcome
 
-                ctx_token = _CURRENT_RUN.set(run_ctx)
+                ctx_token = _CURRENT_RUN.set(self.run_ctx)
                 try:
-                    future = _submit_task(pool, executor, _run_and_enqueue, item)
+                    future = _submit_task(
+                        self.pool, self.executor, _run_and_enqueue, item
+                    )
                 finally:
                     _CURRENT_RUN.reset(ctx_token)
             else:
-                future = _submit_task(pool, executor, task_fn, item)
-            in_flight[future] = idx
-            future_by_idx[idx] = future
+                future = _submit_task(self.pool, self.executor, self.task_fn, item)
+            self.in_flight[future] = idx
+            self.future_by_idx[idx] = future
 
-            def _enqueue_done(done: Future[_Outcome], item_idx: int = idx) -> None:
-                completions.put((done, item_idx, None, None))
-                with publication:
-                    published.add(done)
-                    publication.notify_all()
+            if self.executor != "thread":
+                completions = self.completions
+                publication = self.publication
+                published = self.published
 
-            if executor != "thread":
+                def _enqueue_done(done: Future[_Outcome], item_idx: int = idx) -> None:
+                    completions.put(_Completion("future", idx=item_idx, handle=done))
+                    with publication:
+                        published.add(done)
+                        publication.notify_all()
+
                 future.add_done_callback(_enqueue_done)
             return True
         except BaseException:
-            if keyed is not None and kkey is not None:
-                keyed_in_flight.pop(idx, None)
-                keyed._release(kkey)
+            if self.keyed is not None and kkey is not None:
+                self.keyed_in_flight.pop(idx, None)
+                self.keyed._release(kkey)
             raise
 
-    def _submit_next() -> bool:
-        nonlocal completed, source_exhausted
-        aq.next_wake = None
-        aq.has_in_flight_blocked = False
-        if run_stop.stopped:
-            halt.stop(RunStatus.CANCELLED)
+    def _submit_next(self, *, allow_pull: bool = True) -> bool:
+        self.aq.next_wake = None
+        self.aq.has_in_flight_blocked = False
+        if self.run_stop.stopped:
+            self.halt.stop(RunStatus.CANCELLED)
             return False
-        if deadline is not None and eff_clock.now() >= deadline:
-            halt.stop(RunStatus.TIMED_OUT)
+        if self.deadline is not None and self.eff_clock.now() >= self.deadline:
+            self.halt.stop(RunStatus.TIMED_OUT)
             return False
 
-        # 1. Re-admit any ready deferred items first.
-        now = eff_clock.now()
-        while aq.deferred_heap and aq.deferred_heap[0][0] <= now:
-            _until, d_idx, d_item, _dcount, _dreason = heapq.heappop(aq.deferred_heap)
-            if keyed is not None:
-                kkey = keyed._extract_key(d_item)
-                if kkey not in aq.key_queues:
-                    admitted, _delay = keyed._try_admit(kkey)
+        # 1. Re-admit ready deferred items first.
+        now = self.eff_clock.now()
+        while self.aq.deferred_heap and self.aq.deferred_heap[0][0] <= now:
+            _until, d_idx, d_item, _dcount, _dreason = heapq.heappop(
+                self.aq.deferred_heap
+            )
+            if self.keyed is not None:
+                kkey = self.keyed._extract_key(d_item)
+                if kkey not in self.aq.key_queues:
+                    admitted, _delay = self.keyed._try_admit(kkey)
                     if admitted:
-                        if _launch_item(d_idx, d_item, kkey):
+                        if self._launch_item(d_idx, d_item, kkey):
                             return True
-                        if halt.stopped:
+                        if self.halt.stopped:
                             return False
                         continue
-                aq.enqueue_key(kkey, d_idx, d_item)
+                self.aq.enqueue_key(kkey, d_idx, d_item)
             else:
-                if _launch_item(d_idx, d_item, None):
+                if self._launch_item(d_idx, d_item, None):
                     return True
-                if halt.stopped:
+                if self.halt.stopped:
                     return False
 
-        # 2. Check queued keys ONCE per _submit_next call in per-key FIFO order.
+        # 2. Check queued keys once per call in per-key FIFO order.
         earliest_delay = math.inf
-        if keyed is not None and aq.key_queues:
-            for kkey in list(aq.key_queues.keys()):
-                while kkey in aq.key_queues:
-                    admitted, delay = keyed._try_admit(kkey)
+        if self.keyed is not None and self.aq.key_queues:
+            for kkey in list(self.aq.key_queues.keys()):
+                while kkey in self.aq.key_queues:
+                    admitted, delay = self.keyed._try_admit(kkey)
                     if admitted:
-                        q_idx, q_item = aq.dequeue_key(kkey)
-                        if _launch_item(q_idx, q_item, kkey):
+                        q_idx, q_item = self.aq.dequeue_key(kkey)
+                        if self._launch_item(q_idx, q_item, kkey):
                             return True
-                        if halt.stopped:
+                        if self.halt.stopped:
                             return False
                         continue
                     if math.isinf(delay):
-                        aq.has_in_flight_blocked = True
+                        self.aq.has_in_flight_blocked = True
                     elif delay < earliest_delay:
                         earliest_delay = delay
                     break
 
-        # 3. Pull from source while we have lookahead room (no O(K*N) rescan).
-        while not source_exhausted and (
-            keyed is None or aq.buffered_count < max_buffered
+        # 3. Pull from source while lookahead room remains.
+        while (
+            allow_pull
+            and not self.source_exhausted
+            and (self.keyed is None or self.aq.buffered_count < self.max_buffered)
         ):
-            if run_stop.stopped:
-                halt.stop(RunStatus.CANCELLED)
+            if self.run_stop.stopped:
+                self.halt.stop(RunStatus.CANCELLED)
                 return False
-            if deadline is not None and eff_clock.now() >= deadline:
-                halt.stop(RunStatus.TIMED_OUT)
+            if self.deadline is not None and self.eff_clock.now() >= self.deadline:
+                self.halt.stop(RunStatus.TIMED_OUT)
                 return False
             try:
-                item = next(source)
+                item = next(self.source)
             except StopIteration:
-                source_exhausted = True
+                self.source_exhausted = True
                 break
 
-            idx = len(results)
-            results.append(_PENDING)
-            meta.append((0, 0.0))
+            idx = len(self.results)
+            self.results.append(_PENDING)
+            self.meta.append((0, 0.0))
             cached: tuple[Any] | None = None
             checkpoint_item_key: str | int | bytes | None = None
-            if store is not None:
-                cached, checkpoint_item_key = store.lookup(idx, item)
-            if item_key is None or item_key is checkpoint_key:
+            if self.store is not None:
+                cached, checkpoint_item_key = self.store.lookup(idx, item)
+            if self.item_key is None or self.item_key is self.checkpoint_key:
                 key = checkpoint_item_key
             else:
-                key = _validate_item_key(item_key(item))
-            keys.append(key)
+                key = _validate_item_key(self.item_key(item))
+            self.keys.append(key)
             if cached is not None:
-                results[idx] = cached[0]
-                if executor != "thread":
-                    with publication:
+                self.results[idx] = cached[0]
+                if self.executor != "thread":
+                    with self.publication:
                         while any(
-                            future.done() and future not in published
-                            for future in in_flight
+                            future.done() and future not in self.published
+                            for future in self.in_flight
                         ):
-                            publication.wait()
-                completions.put((None, idx, None, None))
-                _drain_completions()
-                if halt.stopped:
+                            self.publication.wait()
+                self.completions.put(_Completion("inline", idx=idx))
+                self._drain_completions()
+                if self.halt.stopped:
                     return False
                 continue
-            if run_stop.stopped:
-                results[idx] = _Failure(
-                    _stop_outcome_error(halt, "cancelled by StopToken")
+            if self.run_stop.stopped:
+                self.results[idx] = _Failure(
+                    _stop_outcome_error(self.halt, "cancelled by StopToken")
                 )
-                halt.stop(RunStatus.CANCELLED)
+                self.halt.stop(RunStatus.CANCELLED)
                 return False
-            if deadline is not None and eff_clock.now() >= deadline:
-                assert timeout is not None
-                results[idx] = _timeout_failure(timeout, idx)
-                halt.stop(RunStatus.TIMED_OUT)
+            if self.deadline is not None and self.eff_clock.now() >= self.deadline:
+                assert self.timeout is not None
+                self.results[idx] = _timeout_failure(self.timeout, idx)
+                self.halt.stop(RunStatus.TIMED_OUT)
                 return False
 
-            if keyed is not None:
-                kkey = keyed._extract_key(item)
-                if kkey not in aq.key_queues:
-                    admitted, delay = keyed._try_admit(kkey)
+            if self.keyed is not None:
+                kkey = self.keyed._extract_key(item)
+                if kkey not in self.aq.key_queues:
+                    admitted, delay = self.keyed._try_admit(kkey)
                     if admitted:
-                        if _launch_item(idx, item, kkey):
+                        if self._launch_item(idx, item, kkey):
                             return True
-                        if halt.stopped:
+                        if self.halt.stopped:
                             return False
                         continue
                     if math.isinf(delay):
-                        aq.has_in_flight_blocked = True
+                        self.aq.has_in_flight_blocked = True
                     elif delay < earliest_delay:
                         earliest_delay = delay
-                aq.enqueue_key(kkey, idx, item)
+                self.aq.enqueue_key(kkey, idx, item)
                 continue
 
-            if _launch_item(idx, item, None):
+            if self._launch_item(idx, item, None):
                 return True
-            if halt.stopped:
+            if self.halt.stopped:
                 return False
 
-        aq.update_next_wake(eff_clock.now(), earliest_delay)
+        self.aq.update_next_wake(self.eff_clock.now(), earliest_delay)
         return False
 
     def _absorb_payload(
+        self,
         outcome: _Outcome | None,
         infrastructure_error: BaseException | None,
         idx: int,
     ) -> None:
-        nonlocal completed, failures
-        if keyed is not None and idx in keyed_in_flight:
-            keyed._release(keyed_in_flight.pop(idx))
-        orig_item = item_payloads.pop(idx, _MISSING)
+        if self.keyed is not None and idx in self.keyed_in_flight:
+            self.keyed._release(self.keyed_in_flight.pop(idx))
+        orig_item = self.item_payloads.pop(idx, _MISSING)
         error: Exception | None
         if infrastructure_error is not None:
             if not isinstance(infrastructure_error, Exception):
                 raise infrastructure_error
             error = infrastructure_error
-            # No _Outcome came back (pool/worker died): one dispatch,
-            # duration unmeasured. Never 0 — the item did run.
-            meta[idx] = (1, 0.0)
+            self.meta[idx] = (1, 0.0)
         else:
             assert outcome is not None
             if outcome.deferred_until is not None:
-                if breaker is not None and idx in breaker_probe:
-                    bkey_p, is_p = breaker_probe.pop(idx)
-                    if is_p:
-                        breaker._on_probe_aborted(bkey_p)
-                starved = aq.record_defer(
+                self._abort_probe(idx)
+                starved = self.aq.record_defer(
                     idx,
                     orig_item,
                     outcome.deferred_until,
                     outcome.deferred_reason,
-                    max_deferrals,
+                    self.max_deferrals,
                 )
                 if starved is not None:
-                    meta[idx] = (0, outcome.duration)
-                    results[idx] = _Failure(starved)
-                    failures += 1
-                    if max_errors is not None and failures >= max_errors:
-                        halt.stop(RunStatus.ABORTED)
-                    completed += 1
-                    _report_result(idx)
-                    _report()
+                    self.meta[idx] = (0, outcome.duration)
+                    self.results[idx] = _Failure(starved)
+                    self.failures += 1
+                    if self.max_errors is not None and self.failures >= self.max_errors:
+                        self.halt.stop(RunStatus.ABORTED)
+                    self.completed += 1
+                    self._report_result(idx)
+                    self._report()
                 return
             error = outcome.error
-            meta[idx] = (outcome.attempts, outcome.duration)
+            self.meta[idx] = (outcome.attempts, outcome.duration)
         if error is not None:
             if outcome is not None and outcome.fatal:
-                if breaker is not None and idx in breaker_probe:
-                    bkey_p, is_p = breaker_probe.pop(idx)
-                    if is_p:
-                        breaker._on_probe_aborted(bkey_p)
-                results[idx] = _Failure(error)
-                failures += 1
-                halt.stop(RunStatus.ABORTED, error=error)
+                self._abort_probe(idx)
+                self.results[idx] = _Failure(error)
+                self.failures += 1
+                self.halt.stop(RunStatus.ABORTED, error=error)
             elif outcome is not None and outcome.stopped:
-                if breaker is not None and idx in breaker_probe:
-                    bkey_p, is_p = breaker_probe.pop(idx)
-                    if is_p:
-                        breaker._on_probe_aborted(bkey_p)
-                results[idx] = _Failure(error)
-                halt.stop(RunStatus.CANCELLED)
+                self._abort_probe(idx)
+                self.results[idx] = _Failure(error)
+                self.halt.stop(RunStatus.CANCELLED)
                 return
             else:
-                if breaker is not None and idx in breaker_probe:
-                    bkey_p, is_p = breaker_probe.pop(idx)
-                    breaker._on_exception(
+                if self.breaker is not None and idx in self.breaker_probe:
+                    bkey_p, is_p = self.breaker_probe.pop(idx)
+                    self.breaker._on_exception(
                         bkey_p,
                         error,
                         is_probe=is_p,
                         refused=outcome.refused if outcome is not None else False,
                     )
-                results[idx] = _Failure(error)
-                failures += 1
-                if max_errors is not None and failures >= max_errors:
-                    halt.stop(RunStatus.ABORTED)
+                self.results[idx] = _Failure(error)
+                self.failures += 1
+                if self.max_errors is not None and self.failures >= self.max_errors:
+                    self.halt.stop(RunStatus.ABORTED)
         else:
             assert outcome is not None
-            if breaker is not None and idx in breaker_probe:
-                bkey_p, is_p = breaker_probe.pop(idx)
-                breaker._on_success(bkey_p, is_probe=is_p)
-            results[idx] = outcome.value
-            # Outside the except: a checkpoint write failure raises
-            # CheckpointError instead of mislabeling a success as a failure.
-            if store is not None:
-                store.put(idx, results[idx])
-        completed += 1
-        _report_result(idx)
-        _report()
+            if self.breaker is not None and idx in self.breaker_probe:
+                bkey_p, is_p = self.breaker_probe.pop(idx)
+                self.breaker._on_success(bkey_p, is_probe=is_p)
+            self.results[idx] = outcome.value
+            if self.store is not None:
+                self.store.put(idx, self.results[idx])
+        self.completed += 1
+        self._report_result(idx)
+        self._report()
 
-    def _absorb(future: Future[_Outcome], idx: int) -> None:
-        try:
-            outcome = future.result()
-        except Exception as exc:
-            _absorb_payload(None, exc, idx)
-        else:
-            _absorb_payload(outcome, None, idx)
+    def _wait_when_idle(self) -> bool:
+        """Wait for a blocked key or deferred wake when ``in_flight`` is empty."""
+        if not self.aq.has_waiting:
+            return False
+        if self.aq.has_in_flight_blocked and self.keyed is not None:
+            rem_budget = (
+                max(0.0, self.deadline - self.eff_clock.now())
+                if self.deadline is not None
+                else None
+            )
+            if rem_budget is not None and rem_budget <= 0:
+                self.halt.stop(RunStatus.TIMED_OUT)
+                return False
+            self.keyed._wait_for_release(rem_budget)
+            return True
+        if self.aq.next_wake is not None:
+            if self.deadline is not None and self.aq.next_wake > self.deadline:
+                self.halt.stop(RunStatus.TIMED_OUT)
+                return False
+            sleep_for = max(0.0, self.aq.next_wake - self.eff_clock.now())
+            if sleep_for > 0:
+                if self.eff_clock is _SYSTEM_CLOCK:
+                    if self.run_stop._wait(sleep_for):
+                        self.halt.stop(RunStatus.CANCELLED)
+                        return False
+                else:
+                    self.eff_clock.sleep(sleep_for)
+        return True
 
-    # The mid-fill absorb sweep exists so a dead API stops admission
-    # mid-fill (max_errors) and so progress stays timely while a rate
-    # limiter stretches the fill over seconds. Without either, filling
-    # is fast and the sweep is only an O(window) scan per admission.
-    sweep_mid_fill = (
-        max_errors is not None
-        or stop_on is not None
-        or bucket is not None
-        or breaker is not None
-    )
-
-    # THE DRIVER LOOP — one lap:
-    #
-    #   1. deadline gate   expired? stop before admitting anything
-    #                      (timeout=0 must run zero tasks)
-    #   2. fill window     _submit_next() pulls from the source: cache
-    #                      hits absorbed inline, pacing waits bounded by
-    #                      the deadline; the sweep absorbs completions
-    #                      between paced submissions
-    #   3. stop check      a stop raised during the fill (mid-fill abort,
-    #                      pacing timeout) must not reach the blocking wait
-    #   4. block           wait for one completion, bounded by the deadline
-    #   5. absorb, lap     classify results; the Nth failure stops the run
-    #
-    # The order is load-bearing: every place a stop reason can be set is
-    # followed by a stop check *before* the next blocking point, so no
-    # stop is ever delayed by a wait it no longer needs — that ordering
-    # is what the v0.5/v0.6 review races were about. The aftermath below
-    # the loop fills unresolved slots according to the stop reason and
-    # never touches the source again (no-drain).
-    try:
-        unregister_stop = run_stop._register(
-            lambda: completions.put((None, -1, None, None))
-        )
+    def _wait_for_completion(self) -> _Completion | None:
+        """Block until one completion, stop, deadline, or deferred wake arrives."""
         while True:
-            # Stop first, then deadline — an already-stopped token or
-            # already-expired timeout must not admit any work at all.
-            if run_stop.stopped:
-                halt.stop(RunStatus.CANCELLED)
-                break
-            if deadline is not None and eff_clock.now() >= deadline:
-                halt.stop(RunStatus.TIMED_OUT)
-                break
-            while not halt.stopped and len(in_flight) < window:
-                if not _submit_next():
+            if self.run_stop.stopped:
+                self.halt.stop(RunStatus.CANCELLED)
+                return None
+            wait_timeout: float | None = None
+            if self.deadline is not None and self.eff_clock is _SYSTEM_CLOCK:
+                wait_timeout = max(0.0, self.deadline - self.eff_clock.now())
+            if self.aq.next_wake is not None and self.eff_clock is _SYSTEM_CLOCK:
+                wake_in = max(0.0, self.aq.next_wake - self.eff_clock.now())
+                wait_timeout = (
+                    wake_in if wait_timeout is None else min(wait_timeout, wake_in)
+                )
+            if self.sigint_stop:
+                wait_timeout = 0.1 if wait_timeout is None else min(wait_timeout, 0.1)
+            try:
+                event = self.completions.get(timeout=wait_timeout)
+            except queue.Empty:
+                event = None
+            if event is not None and event.kind != "wake":
+                return event
+            if self.run_stop.stopped:
+                self.halt.stop(RunStatus.CANCELLED)
+                return None
+            if self.deadline is not None and self.eff_clock.now() >= self.deadline:
+                self.halt.stop(RunStatus.TIMED_OUT)
+                return None
+            if (
+                self.aq.next_wake is not None
+                and self.eff_clock.now() >= self.aq.next_wake
+            ):
+                return None
+
+    def _handle_stop_drain(self) -> list[int]:
+        """Cancel queued futures and optionally drain already-running items."""
+        unstarted: list[int] = []
+        self._drain_completions()
+        if self.drain is not None and self.in_flight:
+            for future in list(self.in_flight):
+                if future.cancel():
+                    idx = self.in_flight.pop(future)
+                    self.future_by_idx.pop(idx, None)
+                    unstarted.append(idx)
+            drain_deadline = time.monotonic() + self.drain
+            while self.in_flight:
+                remaining = drain_deadline - time.monotonic()
+                if remaining <= 0:
                     break
-                if sweep_mid_fill:
-                    _drain_completions()
-            # A mid-fill abort or StopToken stop must stop here — falling
-            # through to the blocking wait would delay the stop or risk a lost
-            # wakeup if _drain_completions() already consumed the stop sentinel.
-            if halt.stopped:
-                break
-            if run_stop.stopped:
-                halt.stop(RunStatus.CANCELLED)
-                break
-            if not in_flight:
-                if not aq.has_waiting:
-                    break
-                if aq.has_in_flight_blocked and keyed is not None:
-                    rem_budget = (
-                        max(0.0, deadline - eff_clock.now())
-                        if deadline is not None
-                        else None
-                    )
-                    if rem_budget is not None and rem_budget <= 0:
-                        halt.stop(RunStatus.TIMED_OUT)
-                        break
-                    keyed._wait_for_release(rem_budget)
-                    continue
-                if aq.next_wake is not None:
-                    if deadline is not None and aq.next_wake > deadline:
-                        halt.stop(RunStatus.TIMED_OUT)
-                        break
-                    sleep_for = max(0.0, aq.next_wake - eff_clock.now())
-                    if sleep_for > 0:
-                        if eff_clock is _SYSTEM_CLOCK:
-                            if run_stop._wait(sleep_for):
-                                halt.stop(RunStatus.CANCELLED)
-                                break
-                        else:
-                            eff_clock.sleep(sleep_for)
-                continue
-            # Block on completions with zero polling; run_stop._register wakes
-            # completions immediately on any stop. Only slice at 0.1s when
-            # interrupt="stop" is active because _handle_sigint sets _event
-            # directly (lock-free) without invoking callbacks.
-            event: (
-                tuple[
-                    Future[_Outcome] | None,
-                    int,
-                    _Outcome | None,
-                    BaseException | None,
-                ]
-                | None
-            ) = None
-            while True:
-                if run_stop.stopped:
-                    halt.stop(RunStatus.CANCELLED)
-                    break
-                wait_timeout: float | None = None
-                if deadline is not None and eff_clock is _SYSTEM_CLOCK:
-                    wait_timeout = max(0.0, deadline - eff_clock.now())
-                if aq.next_wake is not None and eff_clock is _SYSTEM_CLOCK:
-                    wake_in = max(0.0, aq.next_wake - eff_clock.now())
-                    wait_timeout = (
-                        wake_in if wait_timeout is None else min(wait_timeout, wake_in)
-                    )
-                if sigint_stop:
-                    wait_timeout = (
-                        0.1 if wait_timeout is None else min(wait_timeout, 0.1)
-                    )
                 try:
-                    event = completions.get(timeout=wait_timeout)
+                    event = self.completions.get(timeout=min(remaining, 0.05))
                 except queue.Empty:
-                    event = None
-                if event is not None and event[1] >= 0:
-                    break
-                if run_stop.stopped:
-                    halt.stop(RunStatus.CANCELLED)
-                    break
-                if deadline is not None and eff_clock.now() >= deadline:
-                    halt.stop(RunStatus.TIMED_OUT)
-                    break
-                if aq.next_wake is not None and eff_clock.now() >= aq.next_wake:
-                    break
-            if event is not None and event[1] >= 0:
-                _consume_completion(event)
-                _drain_completions()
-            if halt.stopped:
-                break
+                    continue
+                self._consume_completion(event)
+                self._drain_completions()
+        else:
+            for future in self.in_flight:
+                future.cancel()
+        return unstarted
 
-        # Aftermath fills never touch the source again: a poison, blocking,
-        # or infinite input must not be consumed after the run has stopped.
-        # Sized inputs get one placeholder per unseen item (by count);
-        # unsized inputs yield a shorter result — documented.
-        unstarted_indices: list[int] = []
-        if halt.stopped:
-            _drain_completions()
-            if drain is not None and in_flight:
-                # Cancel queued (not-yet-started) futures immediately; let
-                # already-running items finish within the bounded drain window
-                # so their real outcomes land in results and the checkpoint.
-                for future in list(in_flight):
-                    if future.cancel():
-                        idx = in_flight.pop(future)
-                        future_by_idx.pop(idx, None)
-                        unstarted_indices.append(idx)
-                drain_deadline = time.monotonic() + drain
-                while in_flight:
-                    remaining = drain_deadline - time.monotonic()
-                    if remaining <= 0:
-                        break
-                    try:
-                        event = completions.get(timeout=min(remaining, 0.05))
-                    except queue.Empty:
-                        continue
-                    _consume_completion(event)
-                    _drain_completions()
-            else:
-                for future in in_flight:
-                    future.cancel()
-
-        _fill_collected_aftermath(
-            results,
-            meta,
-            keys,
-            halt=halt,
-            timeout=timeout,
-            total=total,
-            failures=failures,
-            max_errors=max_errors,
-            unresolved=list(in_flight.values()) + unstarted_indices,
-            deferred_heap=aq.deferred_heap,
-            key_queues=aq.key_queues.values(),
-        )
-    finally:
-        if unregister_stop is not None:
-            unregister_stop()
-        if keyed is not None:
-            keyed._release_all(keyed_in_flight)
-        # Release any in-flight half-open breaker probes even on escaping errors.
-        if breaker is not None and breaker_probe:
-            for bkey_p, is_p in list(breaker_probe.values()):
+    def _cleanup(self) -> None:
+        if self.unregister_stop is not None:
+            self.unregister_stop()
+        if self.keyed is not None:
+            self.keyed._release_all(self.keyed_in_flight)
+        if self.breaker is not None and self.breaker_probe:
+            for bkey_p, is_p in list(self.breaker_probe.values()):
                 if is_p:
-                    breaker._on_probe_aborted(bkey_p)
-            breaker_probe.clear()
-        # Every stop — timeout, abort, or an escaping driver error — cancels
-        # queued work. Without drain= (or if tasks hung past drain=, or an
-        # exception is escaping), return promptly without waiting on workers.
-        stopped = halt.stopped or sys.exc_info()[0] is not None
+                    self.breaker._on_probe_aborted(bkey_p)
+            self.breaker_probe.clear()
+        stopped = self.halt.stopped or sys.exc_info()[0] is not None
         wait_for_pool = (not stopped) or (
-            drain is not None and not in_flight and sys.exc_info()[0] is None
+            self.drain is not None and not self.in_flight and sys.exc_info()[0] is None
         )
-        pool.shutdown(wait=wait_for_pool, cancel_futures=stopped)
-        if store is not None:
-            store.close()
-
-    return ParallelResult(
-        results, status=halt.status, meta=meta, keys=keys, stop_error=halt.error
-    )
+        self.pool.shutdown(wait=wait_for_pool, cancel_futures=stopped)
+        if self.store is not None:
+            self.store.close()
 
 
 def _sequential_collected_map(
@@ -1673,10 +1694,7 @@ def _sequential_collected_map(
     keys: list[str | int | bytes | None] = []
     completed = 0
     failures = 0
-    deferred_heap: list[tuple[float, int, Any, int, str]] = []
-    defer_counts: dict[int, int] = {}
-    key_queues: OrderedDict[KeyType, deque[tuple[int, Any]]] = OrderedDict()
-    buffered_count = 0
+    aq = _AdmissionQueue()
     max_buffered = 4096
     source = iter(items)
     source_exhausted = False
@@ -1686,8 +1704,6 @@ def _sequential_collected_map(
         if checkpoint is not None
         else None
     )
-    if worker_init is not None:
-        worker_init()
 
     def _run_seq_item(idx: int, item: Any, kkey: KeyType | None) -> bool:
         """Execute one ready item inline. Returns False if the run halted."""
@@ -1749,23 +1765,18 @@ def _sequential_collected_map(
             finally:
                 _CURRENT_RUN.reset(ctx_token)
             if outcome.deferred_until is not None:
-                dcount = defer_counts.get(idx, 0) + 1
-                defer_counts[idx] = dcount
-                if dcount > max_deferrals:
+                starved = aq.record_defer(
+                    idx,
+                    item,
+                    outcome.deferred_until,
+                    outcome.deferred_reason,
+                    max_deferrals,
+                )
+                if starved is not None:
                     meta[idx] = (0, outcome.duration)
-                    results[idx] = _Failure(Starved(dcount, outcome.deferred_reason))
+                    results[idx] = _Failure(starved)
                     failures += 1
                 else:
-                    heapq.heappush(
-                        deferred_heap,
-                        (
-                            outcome.deferred_until,
-                            idx,
-                            item,
-                            dcount,
-                            outcome.deferred_reason,
-                        ),
-                    )
                     return True
             else:
                 meta[idx] = (outcome.attempts, outcome.duration)
@@ -1824,6 +1835,8 @@ def _sequential_collected_map(
         return True
 
     try:
+        if worker_init is not None:
+            worker_init()
         while True:
             if run_stop.stopped:
                 halt.stop(RunStatus.CANCELLED)
@@ -1835,11 +1848,11 @@ def _sequential_collected_map(
             # 1. Re-admit ready deferred items.
             now = eff_clock.now()
             ran = False
-            while deferred_heap and deferred_heap[0][0] <= now:
-                _u, d_idx, d_item, _dc, _dr = heapq.heappop(deferred_heap)
+            while aq.deferred_heap and aq.deferred_heap[0][0] <= now:
+                _u, d_idx, d_item, _dc, _dr = heapq.heappop(aq.deferred_heap)
                 if keyed is not None:
                     dk = keyed._extract_key(d_item)
-                    if dk not in key_queues:
+                    if dk not in aq.key_queues:
                         adm, _del = keyed._try_admit(dk)
                         if adm:
                             ran = True
@@ -1847,8 +1860,7 @@ def _sequential_collected_map(
                                 break
                             now = eff_clock.now()
                             continue
-                    key_queues.setdefault(dk, deque()).append((d_idx, d_item))
-                    buffered_count += 1
+                    aq.enqueue_key(dk, d_idx, d_item)
                 else:
                     ran = True
                     if not _run_seq_item(d_idx, d_item, None):
@@ -1861,17 +1873,11 @@ def _sequential_collected_map(
 
             # 2. Check queued keys.
             earliest_delay = math.inf
-            if keyed is not None and key_queues:
-                for kkey in list(key_queues.keys()):
+            if keyed is not None and aq.key_queues:
+                for kkey in list(aq.key_queues.keys()):
                     adm, delay = keyed._try_admit(kkey)
                     if adm:
-                        q = key_queues[kkey]
-                        q_idx, q_item = q.popleft()
-                        buffered_count -= 1
-                        if not q:
-                            del key_queues[kkey]
-                        else:
-                            key_queues.move_to_end(kkey)
+                        q_idx, q_item = aq.dequeue_key(kkey)
                         ran = True
                         if not _run_seq_item(q_idx, q_item, kkey):
                             break
@@ -1885,7 +1891,7 @@ def _sequential_collected_map(
 
             # 3. Pull next item from source.
             if not source_exhausted and (
-                keyed is None or buffered_count < max_buffered
+                keyed is None or aq.buffered_count < max_buffered
             ):
                 try:
                     item = next(source)
@@ -1929,7 +1935,7 @@ def _sequential_collected_map(
                         break
                     if keyed is not None:
                         kkey = keyed._extract_key(item)
-                        if kkey not in key_queues:
+                        if kkey not in aq.key_queues:
                             adm, delay = keyed._try_admit(kkey)
                             if adm:
                                 if not _run_seq_item(idx, item, kkey):
@@ -1937,22 +1943,17 @@ def _sequential_collected_map(
                                 continue
                             if delay < earliest_delay:
                                 earliest_delay = delay
-                        key_queues.setdefault(kkey, deque()).append((idx, item))
-                        buffered_count += 1
+                        aq.enqueue_key(kkey, idx, item)
                         continue
                     if not _run_seq_item(idx, item, None):
                         break
                     continue
 
             # 4. Nothing immediately ready — sleep until next deferred/key wake.
-            if not deferred_heap and not key_queues:
+            if not aq.has_waiting:
                 break
-            candidates: list[float] = []
-            if deferred_heap:
-                candidates.append(deferred_heap[0][0])
-            if math.isfinite(earliest_delay):
-                candidates.append(eff_clock.now() + earliest_delay)
-            if not candidates:
+            wake_at = aq.update_next_wake(eff_clock.now(), earliest_delay)
+            if wake_at is None:
                 # Blocked on another thread's shared max_in_flight slot.
                 if keyed is not None:
                     rem_budget = (
@@ -1966,7 +1967,6 @@ def _sequential_collected_map(
                     keyed._wait_for_release(rem_budget)
                     continue
                 break
-            wake_at = min(candidates)
             if deadline is not None and wake_at > deadline:
                 halt.stop(RunStatus.TIMED_OUT)
                 break
@@ -1991,8 +1991,8 @@ def _sequential_collected_map(
             failures=failures,
             max_errors=max_errors,
             unresolved=[],
-            deferred_heap=deferred_heap,
-            key_queues=key_queues.values(),
+            deferred_heap=aq.deferred_heap,
+            key_queues=aq.key_queues.values(),
         )
     finally:
         if store is not None:
@@ -2367,14 +2367,9 @@ def parallel_iter[T, R](
     buffered: dict[int, ItemResult[R]] = {}
     keys: dict[int, str | int | bytes | None] = {}
     keyed_in_flight: dict[int, KeyType] = {}
-    key_queues: OrderedDict[KeyType, deque[tuple[int, Any]]] = OrderedDict()
-    buffered_count = 0
+    aq = _AdmissionQueue()
     max_buffered = max(window * 64, 4096)
-    deferred_heap: list[tuple[float, int, Any, int, str]] = []
     item_payloads: dict[int, Any] = {}
-    defer_counts: dict[int, int] = {}
-    next_wake: float | None = None
-    has_in_flight_blocked = False
     next_yield = 0
 
     pool = _make_pool(executor, workers, worker_init, max_tasks_per_worker)
@@ -2404,48 +2399,40 @@ def parallel_iter[T, R](
         return True
 
     def _submit_next(*, allow_pull: bool = True) -> bool:
-        nonlocal seen, source_exhausted, buffered_count, next_wake
-        nonlocal has_in_flight_blocked
-        next_wake = None
-        has_in_flight_blocked = False
+        nonlocal seen, source_exhausted
+        aq.next_wake = None
+        aq.has_in_flight_blocked = False
         if halt.stopped or run_stop.stopped:
             return False
         now = eff_clock.now()
-        while deferred_heap and deferred_heap[0][0] <= now:
-            _u, d_idx, d_item, _dc, _dr = heapq.heappop(deferred_heap)
+        while aq.deferred_heap and aq.deferred_heap[0][0] <= now:
+            _u, d_idx, d_item, _dc, _dr = heapq.heappop(aq.deferred_heap)
             if keyed is not None:
                 dk = keyed._extract_key(d_item)
-                if dk not in key_queues:
+                if dk not in aq.key_queues:
                     adm, _del = keyed._try_admit(dk)
                     if adm:
                         return _launch_iter_item(d_idx, d_item, dk)
-                key_queues.setdefault(dk, deque()).append((d_idx, d_item))
-                buffered_count += 1
+                aq.enqueue_key(dk, d_idx, d_item)
             else:
                 return _launch_iter_item(d_idx, d_item, None)
 
         earliest_delay = math.inf
-        if keyed is not None and key_queues:
-            for kkey in list(key_queues.keys()):
+        if keyed is not None and aq.key_queues:
+            for kkey in list(aq.key_queues.keys()):
                 adm, delay = keyed._try_admit(kkey)
                 if adm:
-                    q = key_queues[kkey]
-                    q_idx, q_item = q.popleft()
-                    buffered_count -= 1
-                    if not q:
-                        del key_queues[kkey]
-                    else:
-                        key_queues.move_to_end(kkey)
+                    q_idx, q_item = aq.dequeue_key(kkey)
                     return _launch_iter_item(q_idx, q_item, kkey)
                 if math.isinf(delay):
-                    has_in_flight_blocked = True
+                    aq.has_in_flight_blocked = True
                 elif delay < earliest_delay:
                     earliest_delay = delay
 
         while (
             allow_pull
             and not source_exhausted
-            and (keyed is None or buffered_count < max_buffered)
+            and (keyed is None or aq.buffered_count < max_buffered)
         ):
             try:
                 idx, item = next(source)
@@ -2459,25 +2446,19 @@ def parallel_iter[T, R](
             )
             if keyed is not None:
                 kkey = keyed._extract_key(item)
-                if kkey not in key_queues:
+                if kkey not in aq.key_queues:
                     adm, delay = keyed._try_admit(kkey)
                     if adm:
                         return _launch_iter_item(idx, item, kkey)
                     if math.isinf(delay):
-                        has_in_flight_blocked = True
+                        aq.has_in_flight_blocked = True
                     elif delay < earliest_delay:
                         earliest_delay = delay
-                key_queues.setdefault(kkey, deque()).append((idx, item))
-                buffered_count += 1
+                aq.enqueue_key(kkey, idx, item)
                 continue
             return _launch_iter_item(idx, item, None)
 
-        cands: list[float] = []
-        if deferred_heap:
-            cands.append(deferred_heap[0][0])
-        if math.isfinite(earliest_delay):
-            cands.append(eff_clock.now() + earliest_delay)
-        next_wake = min(cands) if cands else None
+        aq.update_next_wake(eff_clock.now(), earliest_delay)
         return False
 
     def _failures_pending() -> tuple[int, bool]:
@@ -2505,11 +2486,9 @@ def parallel_iter[T, R](
         # key_queues may still re-admit when ordered=True is waiting for
         # next_yield (preventing head-of-line reorder deadlock).
         while len(in_flight) < window:
-            can_pull = len(in_flight) + len(buffered) < window
-            need_readmit = (
-                ordered
-                and next_yield not in buffered
-                and bool(deferred_heap or key_queues)
+            can_pull = len(in_flight) + len(buffered) + len(aq.deferred_heap) < window
+            need_readmit = aq.has_waiting and (
+                bool(aq.deferred_heap) or (ordered and next_yield not in buffered)
             )
             if not can_pull and not need_readmit:
                 return
@@ -2541,7 +2520,7 @@ def parallel_iter[T, R](
 
     try:
         _admit()
-        while in_flight or deferred_heap or key_queues:
+        while in_flight or aq.has_waiting:
             if not in_flight:
                 if (
                     halt.stopped
@@ -2556,10 +2535,10 @@ def parallel_iter[T, R](
                             if _yield_ends_stream(ordered_result):
                                 return
                     break
-                if has_in_flight_blocked and keyed is not None:
+                if aq.has_in_flight_blocked and keyed is not None:
                     keyed._wait_for_release(0.02)
-                elif next_wake is not None:
-                    sleep_for = max(0.0, next_wake - eff_clock.now())
+                elif aq.next_wake is not None:
+                    sleep_for = max(0.0, aq.next_wake - eff_clock.now())
                     if sleep_for > 0:
                         if eff_clock is _SYSTEM_CLOCK:
                             if run_stop._wait(sleep_for):
@@ -2567,14 +2546,14 @@ def parallel_iter[T, R](
                         else:
                             eff_clock.sleep(sleep_for)
                 _admit()
-                if not in_flight and not deferred_heap and not key_queues:
+                if not in_flight and not aq.has_waiting:
                     break
                 continue
             if run_stop.stopped and not halt.aborted:
                 return
             wait_to = (
-                max(0.0, next_wake - eff_clock.now())
-                if next_wake is not None and eff_clock is _SYSTEM_CLOCK
+                max(0.0, aq.next_wake - eff_clock.now())
+                if aq.next_wake is not None and eff_clock is _SYSTEM_CLOCK
                 else None
             )
             if stop is not None:
@@ -2597,41 +2576,35 @@ def parallel_iter[T, R](
                 try:
                     outcome = future.result()
                     if outcome.deferred_until is not None:
-                        dcount = defer_counts.get(idx, 0) + 1
-                        defer_counts[idx] = dcount
-                        if dcount > max_deferrals:
-                            keys.pop(idx, None)
-                            result = ItemResult(
-                                idx,
-                                error=Starved(dcount, outcome.deferred_reason),
-                                attempts=0,
-                                duration=outcome.duration,
-                                key=key,
-                            )
-                        else:
-                            heapq.heappush(
-                                deferred_heap,
-                                (
-                                    outcome.deferred_until,
-                                    idx,
-                                    orig_item,
-                                    dcount,
-                                    outcome.deferred_reason,
-                                ),
-                            )
+                        starved = aq.record_defer(
+                            idx,
+                            orig_item,
+                            outcome.deferred_until,
+                            outcome.deferred_reason,
+                            max_deferrals,
+                        )
+                        if starved is None:
                             continue
+                        result = ItemResult(
+                            idx,
+                            error=starved,
+                            attempts=0,
+                            duration=outcome.duration,
+                            key=key,
+                        )
                     elif outcome.stopped and not outcome.fatal:
                         keys.pop(idx, None)
+                        aq.clear_defer(idx)
                         continue
                     else:
-                        keys.pop(idx, None)
                         if outcome.fatal and outcome.error is not None:
                             fatal_indices.add(idx)
                             halt.stop(RunStatus.ABORTED, error=outcome.error)
                         result = _item_result(idx, outcome, key=key)
                 except Exception as exc:
-                    keys.pop(idx, None)
                     result = ItemResult(idx, error=exc, key=key)
+                keys.pop(idx, None)
+                aq.clear_defer(idx)
                 if not result.ok:
                     failures += 1
                 completed += 1

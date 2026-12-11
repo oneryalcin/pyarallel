@@ -193,3 +193,27 @@ class TestAsyncDecorator:
         assert await f.fetch("a") == "data-a"
         results = await f.fetch.map(["a", "b", "c"])
         assert list(results) == ["data-a", "data-b", "data-c"]
+
+
+@pytest.mark.asyncio
+async def test_async_source_does_not_advance_after_timeout():
+    """Cancelling _pull_source on timeout must cancel the inner pull task."""
+    from pyarallel import RunStatus
+
+    pulled: list[int] = []
+
+    async def slow_source():
+        for i in range(5):
+            await asyncio.sleep(0.08)
+            pulled.append(i)
+            yield i
+
+    async def identity(x: int) -> int:
+        return x
+
+    res = await async_parallel_map(identity, slow_source(), concurrency=2, timeout=0.03)
+    assert res.status is RunStatus.TIMED_OUT
+    pulled_at_return = list(pulled)
+    # Give the event loop enough time that an uncancelled pull task would finish.
+    await asyncio.sleep(0.15)
+    assert pulled == pulled_at_return == []

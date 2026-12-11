@@ -412,3 +412,54 @@ class TestDeferColdReviewRegressions:
 
         aout = asyncio.run(_async())
         assert len(aout) <= 2
+
+    def test_deferrals_respect_window_size_backpressure(self) -> None:
+        """Deferred items count toward window_size so generators stay bounded."""
+        clock = FakeClock()
+        pulled = 0
+        seen: set[int] = set()
+
+        def gen():
+            nonlocal pulled
+            for i in range(50):
+                pulled += 1
+                yield i
+
+        def work(item: int) -> int:
+            if item not in seen:
+                seen.add(item)
+                raise Defer(until=clock.now() + 1.0, reason="wait")
+            return item
+
+        it = parallel_iter(work, gen(), workers=1, window_size=1, clock=clock)
+        first = next(it)
+        assert first.value == 0
+        assert pulled <= 2  # at most item 0 plus one lookahead after yield
+        it.close()
+
+        async def _async_stream() -> None:
+            aclock = FakeClock()
+            apull = 0
+            aseen: set[int] = set()
+
+            def agen():
+                nonlocal apull
+                for i in range(50):
+                    apull += 1
+                    yield i
+
+            async def awork(item: int) -> int:
+                if item not in aseen:
+                    aseen.add(item)
+                    raise Defer(until=aclock.now() + 1.0, reason="wait")
+                return item
+
+            ait = async_parallel_iter(
+                awork, agen(), concurrency=1, window_size=1, clock=aclock
+            )
+            first_a = await anext(ait)
+            assert first_a.value == 0
+            assert apull <= 2
+            await ait.aclose()
+
+        asyncio.run(_async_stream())
