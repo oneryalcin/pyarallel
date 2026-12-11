@@ -20,7 +20,7 @@ import contextvars
 import math
 import threading
 
-from .limiter import Limiter
+from .limiter import KeyedLimiter, KeyType, Limiter, _validate_limiter_key
 from .stop import StopToken
 
 _CURRENT_RUN: contextvars.ContextVar[RunContext | None] = contextvars.ContextVar(
@@ -47,7 +47,15 @@ class RunContext:
     caller-provided ``StopToken`` as well.
     """
 
-    __slots__ = ("_limiter", "_token", "_caller_stop", "_lock", "_reason")
+    __slots__ = (
+        "_limiter",
+        "_keyed_limiter",
+        "_token",
+        "_caller_stop",
+        "_lock",
+        "_reason",
+        "_backend_error",
+    )
 
     def __init__(
         self,
@@ -55,12 +63,15 @@ class RunContext:
         limiter: Limiter | None,
         token: StopToken,
         caller_stop: StopToken | None = None,
+        keyed_limiter: KeyedLimiter | None = None,
     ) -> None:
         self._limiter = limiter
+        self._keyed_limiter = keyed_limiter
         self._token = token
         self._caller_stop = caller_stop
         self._lock = threading.Lock()
         self._reason: str | None = None
+        self._backend_error: Exception | None = None
 
     @property
     def limiter(self) -> Limiter | None:
@@ -140,37 +151,35 @@ class RunContext:
             u1()
             u2()
 
-    def wait(self, timeout: float | None = None) -> bool:
-        """Take one token from the run's limiter, waking immediately on stop.
+    def _record_backend_error(self, exc: Exception) -> None:
+        with self._lock:
+            if self._backend_error is None:
+                self._backend_error = exc
+        self.stop(f"aborted by limiter backend ({type(exc).__name__})")
 
-        Returns ``False`` if the run stops or *timeout* expires before a token
-        is granted; returns ``True`` when granted (or when no ``Limiter`` is
-        active, including under ``KeyedLimiter``/``Bulkhead``, and the run is
-        not stopped). Prefer this over ``ctx.limiter.wait()`` inside
-        multi-request tasks so long ``Retry-After`` pauses unblock at once on
-        ``Ctrl-C``, ``stop_on=``, or ``StopToken.stop()``.
-        """
+    def _wait_limiter(self, lim: Limiter | None, timeout: float | None) -> bool:
         self._validate_timeout(timeout)
         if self.stopped:
             return False
-        if self._limiter is None:
+        if lim is None:
             return True
-        return self._limiter._wait_interruptible(
-            timeout=timeout, stop_wait=self._wait_stop
-        )
+        try:
+            return lim._wait_interruptible(timeout=timeout, stop_wait=self._wait_stop)
+        except Exception as exc:
+            if lim._backend is not None:
+                self._record_backend_error(exc)
+            raise
 
-    async def wait_async(self, timeout: float | None = None) -> bool:  # noqa: ASYNC109
-        """Async twin of :meth:`wait`: acquire a token, waking on run stop.
-
-        Returns ``False`` if the run stops or *timeout* expires; returns
-        ``True`` when granted (or when no ``Limiter`` is active and not stopped).
-        """
+    async def _wait_limiter_async(
+        self,
+        lim: Limiter | None,
+        timeout: float | None,  # noqa: ASYNC109
+    ) -> bool:
         self._validate_timeout(timeout)
         if self.stopped:
             return False
-        if self._limiter is None:
+        if lim is None:
             return True
-        lim = self._limiter
         deadline = (lim._clock.now() + timeout) if timeout is not None else None
         loop = asyncio.get_running_loop()
         stop_ev = asyncio.Event()
@@ -197,7 +206,12 @@ class RunContext:
             )
             if stop_task in done or self.stopped:
                 return False
-            return wait_task.result()
+            try:
+                return wait_task.result()
+            except Exception as exc:
+                if lim._backend is not None:
+                    self._record_backend_error(exc)
+                raise
         finally:
             unreg_token()
             if unreg_caller is not None:
@@ -212,6 +226,64 @@ class RunContext:
                         # Retrieve any concurrent exception so asyncio never
                         # logs an unretrieved task exception on stop races.
                         t.exception()
+
+    def wait(self, timeout: float | None = None) -> bool:
+        """Take one token from the run's limiter, waking immediately on stop.
+
+        Returns ``False`` if the run stops or *timeout* expires before a token
+        is granted; returns ``True`` when granted (or when no ``Limiter`` is
+        active, including under ``KeyedLimiter``/``Bulkhead``, and the run is
+        not stopped). Prefer this over ``ctx.limiter.wait()`` inside
+        multi-request tasks so long ``Retry-After`` pauses unblock at once on
+        ``Ctrl-C``, ``stop_on=``, or ``StopToken.stop()``.
+        """
+        return self._wait_limiter(self._limiter, timeout)
+
+    async def wait_async(self, timeout: float | None = None) -> bool:  # noqa: ASYNC109
+        """Async twin of :meth:`wait`: acquire a token, waking on run stop.
+
+        Returns ``False`` if the run stops or *timeout* expires; returns
+        ``True`` when granted (or when no ``Limiter`` is active and not stopped).
+        """
+        return await self._wait_limiter_async(self._limiter, timeout)
+
+    def wait_for(self, key: KeyType, timeout: float | None = None) -> bool:
+        """Take one pacing token for *key* under ``KeyedLimiter``, waking on stop.
+
+        Does not acquire an extra ``max_in_flight`` slot (the running task
+        already holds one). Falls back to ``self.limiter`` on plain ``Limiter``
+        runs, and returns ``True`` when unthrottled (or under ``Bulkhead``) and
+        not stopped.
+        """
+        _validate_limiter_key(key)
+        self._validate_timeout(timeout)
+        if self.stopped:
+            return False
+        if self._keyed_limiter is not None:
+            entry, lim = self._keyed_limiter._pin_key_limiter(key)
+            try:
+                return self._wait_limiter(lim, timeout)
+            finally:
+                self._keyed_limiter._unpin_key_limiter(entry)
+        return self._wait_limiter(self._limiter, timeout)
+
+    async def wait_for_async(
+        self,
+        key: KeyType,
+        timeout: float | None = None,  # noqa: ASYNC109
+    ) -> bool:
+        """Async twin of :meth:`wait_for`: acquire a pacing token for *key*."""
+        _validate_limiter_key(key)
+        self._validate_timeout(timeout)
+        if self.stopped:
+            return False
+        if self._keyed_limiter is not None:
+            entry, lim = self._keyed_limiter._pin_key_limiter(key)
+            try:
+                return await self._wait_limiter_async(lim, timeout)
+            finally:
+                self._keyed_limiter._unpin_key_limiter(entry)
+        return await self._wait_limiter_async(self._limiter, timeout)
 
 
 def current_run() -> RunContext | None:

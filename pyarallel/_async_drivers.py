@@ -187,7 +187,10 @@ class _AsyncCollectedRun:
 
         self.run_stop = stop if stop is not None else StopToken()
         self.run_ctx = RunContext(
-            limiter=self.limiter, token=self.run_stop, caller_stop=stop
+            limiter=self.limiter,
+            token=self.run_stop,
+            caller_stop=stop,
+            keyed_limiter=self.keyed,
         )
         self.halt = _RunStop(on_stop=self.run_ctx.stop)
         # asyncio.timeout() enforces the deadline at await points only; this
@@ -288,11 +291,15 @@ class _AsyncCollectedRun:
             self.results[idx] = _timeout_failure(self.timeout, idx)
         elif self.halt.aborted:
             reason = (
-                f"aborted by stop_on ({type(self.halt.error).__name__})"
-                if self.halt.error is not None
+                self.halt.message
+                if self.halt.message is not None
                 else (
-                    f"aborted after {self.failures} failures "
-                    f"(max_errors={self.max_errors})"
+                    f"aborted by stop_on ({type(self.halt.error).__name__})"
+                    if self.halt.error is not None
+                    else (
+                        f"aborted after {self.failures} failures "
+                        f"(max_errors={self.max_errors})"
+                    )
                 )
             )
             self.results[idx] = _Failure(Aborted(reason))
@@ -332,17 +339,26 @@ class _AsyncCollectedRun:
                     )
                     return None
                 if self.limiter:
-                    if virtual_deadline is not None:
-                        if not await self.limiter._wait_async_deadline(
-                            virtual_deadline
-                        ):
-                            self.halt.stop(RunStatus.TIMED_OUT)
-                            self.completions.put_nowait(
-                                _Completion("payload", idx=idx, handle=task)
-                            )
-                            return None
-                    else:
-                        await self.limiter.wait_async()
+                    try:
+                        if virtual_deadline is not None:
+                            if not await self.limiter._wait_async_deadline(
+                                virtual_deadline
+                            ):
+                                self.halt.stop(RunStatus.TIMED_OUT)
+                                self.completions.put_nowait(
+                                    _Completion("payload", idx=idx, handle=task)
+                                )
+                                return None
+                        else:
+                            await self.limiter.wait_async()
+                    except Exception as exc:
+                        if self.limiter._backend is None:
+                            raise
+                        self._abort_backend(exc, idx)
+                        self.completions.put_nowait(
+                            _Completion("payload", idx=idx, handle=task)
+                        )
+                        return None
                 if self.run_stop.stopped:
                     self.completions.put_nowait(
                         _Completion("payload", idx=idx, handle=task)
@@ -578,6 +594,24 @@ class _AsyncCollectedRun:
                 with contextlib.suppress(asyncio.CancelledError):
                     await pull
 
+    def _abort_backend(self, exc: Exception, idx: int | None = None) -> None:
+        msg = f"aborted by limiter backend ({type(exc).__name__})"
+        self.halt.stop(RunStatus.ABORTED, error=exc, message=msg)
+        if idx is not None and self.results[idx] is _PENDING:
+            self.results[idx] = _Failure(Aborted(msg))
+
+    async def _try_admit_keyed_async(
+        self, kkey: KeyType, idx: int | None = None
+    ) -> tuple[bool, float] | None:
+        assert self.keyed is not None
+        if self.keyed._backend is None:
+            return await self.keyed._try_admit_async(kkey)
+        try:
+            return await self.keyed._try_admit_async(kkey)
+        except Exception as exc:
+            self._abort_backend(exc, idx)
+            return None
+
     async def _submit_next(self, *, allow_pull: bool = True) -> bool:
         self.aq.next_wake = None
         self.aq.has_in_flight_blocked = False
@@ -597,7 +631,10 @@ class _AsyncCollectedRun:
             if self.keyed is not None:
                 dk = self.keyed._extract_key(d_item)
                 if dk not in self.aq.key_queues:
-                    adm, _del = await self.keyed._try_admit_async(dk)
+                    res = await self._try_admit_keyed_async(dk, d_idx)
+                    if res is None:
+                        return False
+                    adm, _del = res
                     if adm:
                         if self._launch_item(d_idx, d_item, dk):
                             return True
@@ -616,7 +653,10 @@ class _AsyncCollectedRun:
         if self.keyed is not None and self.aq.key_queues:
             for kkey in list(self.aq.key_queues.keys()):
                 while kkey in self.aq.key_queues:
-                    adm, delay = await self.keyed._try_admit_async(kkey)
+                    res = await self._try_admit_keyed_async(kkey)
+                    if res is None:
+                        return False
+                    adm, delay = res
                     if adm:
                         q_idx, q_item = self.aq.dequeue_key(kkey)
                         if self._launch_item(q_idx, q_item, kkey):
@@ -682,7 +722,14 @@ class _AsyncCollectedRun:
             if self.keyed is not None:
                 kkey = self.keyed._extract_key(item)
                 if kkey not in self.aq.key_queues:
-                    adm, delay = await self.keyed._try_admit_async(kkey)
+                    try:
+                        res = await self._try_admit_keyed_async(kkey, idx)
+                    except asyncio.CancelledError:
+                        self.aq.enqueue_key(kkey, idx, item)
+                        raise
+                    if res is None:
+                        return False
+                    adm, delay = res
                     if adm:
                         if self._launch_item(idx, item, kkey):
                             return True
@@ -903,7 +950,10 @@ class _AsyncStreamRun[R]:
         self.limiter = _as_limiter(rate_limit, clock=clock)
         self.run_stop = stop if stop is not None else StopToken()
         self.run_ctx = RunContext(
-            limiter=self.limiter, token=self.run_stop, caller_stop=stop
+            limiter=self.limiter,
+            token=self.run_stop,
+            caller_stop=stop,
+            keyed_limiter=self.keyed,
         )
         self.halt = _RunStop(on_stop=self.run_ctx.stop)
         self.stop_event: asyncio.Event | None = None

@@ -895,3 +895,292 @@ class TestColdReviewRegressions:
         assert observed["inner"] == (1, 0)
         assert observed["outer_from_inner"] == (0, 0)
         assert observed["outer_after"] == (1, 2)
+
+    @pytest.mark.parametrize("sequential", [True, False])
+    def test_run_context_wait_for_under_keyed_limiter(self, sequential: bool) -> None:
+        """#105: ctx.wait_for(key) paces extra per-key requests and wakes on stop."""
+        from pyarallel import KeyedLimiter
+
+        clock = FakeClock()
+        lim = KeyedLimiter(
+            key=lambda x: x[0],
+            rate=RateLimit(1, "second"),
+            clock=clock,
+        )
+        times: list[float] = []
+
+        def task(item: tuple[str, int]) -> int:
+            host, n = item
+            ctx = current_run()
+            assert ctx is not None
+            assert ctx.limiter is None
+            times.append(clock.now())
+            # Second request to the same host inside the task must wait 1s!
+            assert ctx.wait_for(host) is True
+            times.append(clock.now())
+            return n
+
+        res = parallel_map(
+            task,
+            [("a", 1)],
+            workers=1,
+            rate_limit=lim,
+            clock=clock,
+            sequential=sequential,
+        )
+        assert res.values() == [1]
+        assert times == [0.0, 1.0]
+
+    def test_run_context_wait_for_wakes_on_stop_sync_and_async(self) -> None:
+        """#105: ctx.wait_for / wait_for_async wake immediately on stop."""
+        from pyarallel import KeyedLimiter
+
+        lim = KeyedLimiter(key=lambda x: "host", rate=RateLimit(100, "second"))
+        tok = StopToken()
+        out: dict[str, Any] = {}
+
+        def task(i: int) -> int:
+            ctx = current_run()
+            assert ctx is not None
+            lim.pause("host", 5.0)
+            threading.Timer(0.05, tok.stop).start()
+            t0 = time.monotonic()
+            granted = ctx.wait_for("host")
+            out.update(waited=time.monotonic() - t0, granted=granted)
+            return i
+
+        res = parallel_map(task, [0], workers=1, rate_limit=lim, stop=tok, drain=0.5)
+        assert res.status is RunStatus.CANCELLED
+        assert out["granted"] is False
+        assert out["waited"] < 0.5
+
+        async def _async_case() -> None:
+            aclock = FakeClock()
+            alim = KeyedLimiter(
+                key=lambda x: "host",
+                rate=RateLimit(1, "second"),
+                clock=aclock,
+            )
+            atimes: list[float] = []
+
+            async def atask(i: int) -> int:
+                ctx = current_run()
+                assert ctx is not None
+                atimes.append(aclock.now())
+                assert await ctx.wait_for_async("host") is True
+                atimes.append(aclock.now())
+                return i
+
+            ares = await async_parallel_map(
+                atask, [0], concurrency=1, rate_limit=alim, clock=aclock
+            )
+            assert ares.values() == [0]
+            assert atimes == [0.0, 1.0]
+
+        asyncio.run(_async_case())
+
+    @pytest.mark.parametrize("sequential", [True, False])
+    def test_limiter_backend_failure_aborts_and_preserves_partials(
+        self, sequential: bool
+    ) -> None:
+        """#104: LimiterBackend error returns ABORTED + stop_error, keeping partials."""
+        from pyarallel import Aborted, KeyedLimiter
+
+        boom = RuntimeError("database is locked")
+
+        class _FlakyBackend:
+            def __init__(self, fail_after: int) -> None:
+                self.calls = 0
+                self.fail_after = fail_after
+
+            def acquire(self, key: str, rate: RateLimit) -> float:
+                self.calls += 1
+                if self.calls > self.fail_after:
+                    raise boom
+                return 0.0
+
+            def pause(self, key: str, seconds: float) -> None:
+                pass
+
+        # 1. Plain Limiter + backend
+        tok = StopToken()
+        lim = Limiter(
+            RateLimit(100, "second"), backend=_FlakyBackend(fail_after=2), key="api"
+        )
+        res = parallel_map(
+            lambda x: x * 10,
+            range(5),
+            workers=1,
+            window_size=1,
+            rate_limit=lim,
+            stop=tok,
+            sequential=sequential,
+        )
+        assert res.status is RunStatus.ABORTED
+        assert res.stop_error is boom
+        assert tok.stopped is True
+        assert res.ok_values() == [0, 10]
+        assert isinstance(res.item_results()[2].error, Aborted)
+        assert "limiter backend" in str(res.item_results()[2].error)
+
+        # 2. KeyedLimiter + backend
+        klim = KeyedLimiter(
+            key=lambda x: "k",
+            rate=RateLimit(100, "second"),
+            backend=_FlakyBackend(fail_after=2),
+        )
+        kres = parallel_map(
+            lambda x: x * 10,
+            range(5),
+            workers=1,
+            window_size=1,
+            rate_limit=klim,
+            sequential=sequential,
+        )
+        assert kres.status is RunStatus.ABORTED
+        assert kres.stop_error is boom
+        assert kres.ok_values() == [0, 10]
+
+    def test_async_limiter_backend_failure_aborts_and_preserves_partials(self) -> None:
+        """#104 async: Limiter and KeyedLimiter backend errors preserve partials."""
+        from pyarallel import KeyedLimiter
+
+        boom = RuntimeError("redis timeout")
+
+        class _FlakyBackend:
+            def __init__(self, fail_after: int) -> None:
+                self.calls = 0
+                self.fail_after = fail_after
+
+            def acquire(self, key: str, rate: RateLimit) -> float:
+                self.calls += 1
+                if self.calls > self.fail_after:
+                    raise boom
+                return 0.0
+
+            def pause(self, key: str, seconds: float) -> None:
+                pass
+
+        async def _run() -> None:
+            async def work(x: int) -> int:
+                return x * 10
+
+            lim = Limiter(
+                RateLimit(100, "second"),
+                backend=_FlakyBackend(fail_after=2),
+                key="api",
+            )
+            r1 = await async_parallel_map(
+                work, range(5), concurrency=1, window_size=1, rate_limit=lim
+            )
+            assert r1.status is RunStatus.ABORTED
+            assert r1.stop_error is boom
+            assert r1.ok_values() == [0, 10]
+            assert "limiter backend" in str(r1.item_results()[2].error)
+
+            klim = KeyedLimiter(
+                key=lambda x: "k",
+                rate=RateLimit(100, "second"),
+                backend=_FlakyBackend(fail_after=2),
+            )
+            r2 = await async_parallel_map(
+                work, range(5), concurrency=1, window_size=1, rate_limit=klim
+            )
+            assert r2.status is RunStatus.ABORTED
+            assert r2.stop_error is boom
+            assert r2.ok_values() == [0, 10]
+
+            # Async wait_for_async wakes immediately on stop during pause
+            plim = KeyedLimiter(key=lambda x: "host", rate=RateLimit(100, "second"))
+            ptok = StopToken()
+            pout: dict[str, Any] = {}
+
+            async def ptask(i: int) -> int:
+                ctx = current_run()
+                assert ctx is not None
+                plim.pause("host", 5.0)
+                loop = asyncio.get_running_loop()
+                loop.call_later(0.05, ptok.stop)
+                t0 = time.monotonic()
+                granted = await ctx.wait_for_async("host")
+                pout.update(waited=time.monotonic() - t0, granted=granted)
+                return i
+
+            pres = await async_parallel_map(
+                ptask, [0], concurrency=1, rate_limit=plim, stop=ptok, drain=0.5
+            )
+            assert pres.status is RunStatus.CANCELLED
+            assert pout["granted"] is False
+            assert pout["waited"] < 0.5
+
+        asyncio.run(_run())
+
+    def test_backend_failure_during_retry_and_ctx_wait_for_aborts(self) -> None:
+        """#104: backend errors during retry wait or ctx.wait_for abort cleanly."""
+        boom = OSError("sqlite locked")
+
+        class _RetryFailBackend:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def acquire(self, key: str, rate: RateLimit) -> float:
+                self.calls += 1
+                if self.calls >= 2:
+                    raise boom
+                return 0.0
+
+            def pause(self, key: str, seconds: float) -> None:
+                raise boom
+
+        # 1. Backend fails on retry acquire (sequential)
+        lim = Limiter(RateLimit(100, "second"), backend=_RetryFailBackend(), key="api")
+        attempts = [0]
+
+        def flaky(x: int) -> int:
+            attempts[0] += 1
+            raise ConnectionError("retry me")
+
+        res = parallel_map(
+            flaky,
+            [1, 2],
+            rate_limit=lim,
+            retry=Retry(attempts=3, backoff=0, jitter=False),
+            sequential=True,
+        )
+        assert res.status is RunStatus.ABORTED
+        assert res.stop_error is boom
+
+        # 2. Backend fails inside ctx.wait() — Retry must NOT re-run user fn!
+        lim2 = Limiter(RateLimit(100, "second"), backend=_RetryFailBackend(), key="api")
+        fn_calls = [0]
+
+        def multi_req(x: int) -> int:
+            fn_calls[0] += 1
+            ctx = current_run()
+            assert ctx is not None
+            ctx.wait()
+            return x
+
+        res2 = parallel_map(
+            multi_req,
+            [1, 2],
+            rate_limit=lim2,
+            retry=Retry(attempts=3, backoff=0, jitter=False),
+            sequential=True,
+        )
+        assert res2.status is RunStatus.ABORTED
+        assert res2.stop_error is boom
+        assert fn_calls[0] == 1  # NOT retried!
+
+        # 3. Malformed NaN backend delay fails closed
+        class _NanBackend:
+            def acquire(self, key: str, rate: RateLimit) -> float:
+                return float("nan")
+
+            def pause(self, key: str, seconds: float) -> None:
+                pass
+
+        lim3 = Limiter(RateLimit(10, "second"), backend=_NanBackend(), key="api")
+        res3 = parallel_map(lambda x: x, [1], rate_limit=lim3, sequential=True)
+        assert res3.status is RunStatus.ABORTED
+        assert isinstance(res3.stop_error, ValueError)

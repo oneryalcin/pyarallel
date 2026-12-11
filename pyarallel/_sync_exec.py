@@ -33,6 +33,7 @@ from ._procexec import (
 )
 from ._run import (
     StopOn,
+    _abort_limiter_backend,
     _matches_stop_on,
     _RunStop,
     _stop_outcome_error,
@@ -145,16 +146,22 @@ def _execute_outcome(
                     now_fn() - start,
                     stopped=True,
                 )
-            if retry_limiter is not None and not retry_limiter._wait_interruptible(
-                stop_wait=stop_wait
-            ):
-                return _Outcome(
-                    None,
-                    _stop_outcome_error(halt, "stopped while waiting to retry"),
-                    made,
-                    now_fn() - start,
-                    stopped=True,
-                )
+            if retry_limiter is not None:
+                try:
+                    granted = retry_limiter._wait_interruptible(stop_wait=stop_wait)
+                except Exception as exc:
+                    if retry_limiter._backend is None:
+                        raise
+                    _abort_limiter_backend(halt, exc)
+                    return _Outcome(None, exc, made, now_fn() - start, fatal=True)
+                if not granted:
+                    return _Outcome(
+                        None,
+                        _stop_outcome_error(halt, "stopped while waiting to retry"),
+                        made,
+                        now_fn() - start,
+                        stopped=True,
+                    )
         made = attempt + 1
         sent_at = retry_limiter._clock.now() if retry_limiter is not None else None
         att_token = _CURRENT_ATTEMPT.set(
@@ -173,6 +180,11 @@ def _execute_outcome(
             )
         except Exception as exc:
             last_exc = exc
+            run_ctx = _CURRENT_RUN.get()
+            if run_ctx is not None and run_ctx._backend_error is exc:
+                _abort_limiter_backend(halt, exc)
+                last_fatal = True
+                break
             try:
                 is_fatal = _matches_stop_on(stop_on, exc)
             except Exception as pred_exc:
@@ -204,10 +216,21 @@ def _execute_outcome(
             ):
                 retry_limiter._on_throttle(sent_at)
             if server_wait is not None and server_wait > 0:
-                if keyed_limiter is not None and keyed_key is not None:
-                    keyed_limiter.pause(keyed_key, server_wait)
-                elif limiter is not None:
-                    limiter.pause(server_wait)
+                try:
+                    if keyed_limiter is not None and keyed_key is not None:
+                        keyed_limiter.pause(keyed_key, server_wait)
+                    elif limiter is not None:
+                        limiter.pause(server_wait)
+                except Exception as backend_exc:
+                    has_backend = (
+                        keyed_limiter is not None and keyed_limiter._backend is not None
+                    ) or (limiter is not None and limiter._backend is not None)
+                    if not has_backend:
+                        raise
+                    _abort_limiter_backend(halt, backend_exc)
+                    last_exc = backend_exc
+                    last_fatal = True
+                    break
             if retry._exceeds_max_server_wait(server_wait):
                 break  # max_server_wait bounds blocking, never early send
             if attempt < attempts - 1:

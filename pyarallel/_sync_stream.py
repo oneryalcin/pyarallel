@@ -58,7 +58,9 @@ def _sequential_iter(
     eff_clock = clock or (keyed._clock if keyed is not None else _SYSTEM_CLOCK)
     bucket = _as_limiter(rate_limit, clock=clock)
     run_stop = stop if stop is not None else StopToken()
-    run_ctx = RunContext(limiter=bucket, token=run_stop, caller_stop=stop)
+    run_ctx = RunContext(
+        limiter=bucket, token=run_stop, caller_stop=stop, keyed_limiter=keyed
+    )
     halt = _RunStop(on_stop=run_ctx.stop)
     task_fn = _build_task_fn(
         fn,
@@ -225,7 +227,10 @@ class _SyncStreamRun[R]:
         self.bucket = _as_limiter(rate_limit, clock=clock)
         self.run_stop = stop if stop is not None else StopToken()
         self.run_ctx = RunContext(
-            limiter=self.bucket, token=self.run_stop, caller_stop=stop
+            limiter=self.bucket,
+            token=self.run_stop,
+            caller_stop=stop,
+            keyed_limiter=self.keyed,
         )
         self.halt = _RunStop(on_stop=self.run_ctx.stop)
         self.task_fn = _build_task_fn(

@@ -76,7 +76,7 @@ Retry (class)(attempts: 'int' = 3, backoff: 'float' = 1.0, max_delay: 'float' = 
   Retry.retry_if (attribute)
   Retry.throttle_if (attribute)
   Retry.wait_from (attribute)
-RunContext (class)(*, limiter: 'Limiter | None', token: 'StopToken', caller_stop: 'StopToken | None' = None) -> 'None'
+RunContext (class)(*, limiter: 'Limiter | None', token: 'StopToken', caller_stop: 'StopToken | None' = None, keyed_limiter: 'KeyedLimiter | None' = None) -> 'None'
   RunContext.attempt (property)
   RunContext.attempts_left (property)
   RunContext.limiter (property)
@@ -85,6 +85,8 @@ RunContext (class)(*, limiter: 'Limiter | None', token: 'StopToken', caller_stop
   RunContext.stopped (property)
   RunContext.wait(self, timeout: 'float | None' = None) -> 'bool'
   RunContext.wait_async(self, timeout: 'float | None' = None) -> 'bool'
+  RunContext.wait_for(self, key: 'KeyType', timeout: 'float | None' = None) -> 'bool'
+  RunContext.wait_for_async(self, key: 'KeyType', timeout: 'float | None' = None) -> 'bool'
 RunStatus (enum): COMPLETED, TIMED_OUT, ABORTED, CANCELLED
 Skipped (exception, bases: RuntimeError)
 SqliteLimiterBackend (class)(path: 'str | Path', *, busy_timeout: 'float' = 10.0) -> 'None'
