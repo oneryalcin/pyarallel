@@ -50,7 +50,7 @@ retry = Retry(
 result = parallel_map(call_service, items, retry=retry)
 ```
 
-- **Coordinated backoff:** whenever `wait_from(exc)` returns a positive wait (or `Retry.for_http()` parses `Retry-After`), pyarallel pauses the shared `Limiter` (or that key in `KeyedLimiter`) so other workers don't keep triggering `429`s.
+- **Coordinated backoff:** whenever `wait_from(exc)` returns a positive wait (or `Retry.for_http()` parses `Retry-After`), pyarallel pauses the shared `Limiter` (or that key in `KeyedLimiter`) so other workers don't keep triggering `429`s. `Retry-After: 0` retries immediately per RFC 9110 (supply a custom `wait_from=` if your upstream needs a minimum floor).
 - **Receipt metadata:** `ItemResult.attempts` records how many attempts each item actually took (`0` for checkpoint hits or skipped items).
 
 ## Per-Target Circuit Breaker (`KeyedBreaker`)
