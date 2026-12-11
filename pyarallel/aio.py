@@ -30,10 +30,11 @@ from typing import Any, TypedDict
 
 from ._run import (
     StopOn,
-    _mark_timeout_indices,
+    _fill_collected_aftermath,
     _matches_stop_on,
     _progress_total,
     _RunStop,
+    _stop_outcome_error,
     _timeout_failure,
     _total_if_known,
     _validate_max_deferrals,
@@ -53,7 +54,6 @@ from .result import (
     Aborted,
     Cancelled,
     Defer,
-    Deferred,
     ItemResult,
     ParallelResult,
     RunStatus,
@@ -213,14 +213,6 @@ def _validate_async_clock(
             )
 
 
-def _async_stop_outcome_error(halt: _RunStop | None, msg: str) -> Exception:
-    if halt is not None and halt.aborted:
-        return Aborted(msg)
-    if halt is not None and halt.timed_out:
-        return TimeoutError(msg)
-    return Cancelled(msg)
-
-
 async def _async_execute_outcome(
     fn: Callable[..., Any],
     item: Any,
@@ -274,7 +266,7 @@ async def _async_execute_outcome(
     if stop is not None and stop.stopped:
         return _Outcome(
             None,
-            _async_stop_outcome_error(halt, "stopped before start"),
+            _stop_outcome_error(halt, "stopped before start"),
             0,
             0.0,
             stopped=True,
@@ -284,7 +276,7 @@ async def _async_execute_outcome(
             if stop is not None and stop.stopped:
                 return _Outcome(
                     None,
-                    _async_stop_outcome_error(halt, "stopped before retry"),
+                    _stop_outcome_error(halt, "stopped before retry"),
                     made,
                     now_fn() - start,
                     stopped=True,
@@ -304,7 +296,7 @@ async def _async_execute_outcome(
                         if wait_task not in done:
                             return _Outcome(
                                 None,
-                                _async_stop_outcome_error(
+                                _stop_outcome_error(
                                     halt, "stopped while waiting to retry"
                                 ),
                                 made,
@@ -323,9 +315,7 @@ async def _async_execute_outcome(
                 if stop is not None and stop.stopped:
                     return _Outcome(
                         None,
-                        _async_stop_outcome_error(
-                            halt, "stopped while waiting to retry"
-                        ),
+                        _stop_outcome_error(halt, "stopped while waiting to retry"),
                         made,
                         now_fn() - start,
                         stopped=True,
@@ -386,9 +376,7 @@ async def _async_execute_outcome(
                     if stop is not None and stop.stopped:
                         return _Outcome(
                             None,
-                            _async_stop_outcome_error(
-                                halt, "stopped during retry backoff"
-                            ),
+                            _stop_outcome_error(halt, "stopped during retry backoff"),
                             made,
                             now_fn() - start,
                             stopped=True,
@@ -410,7 +398,7 @@ async def _async_execute_outcome(
                             if sleep_task not in done:
                                 return _Outcome(
                                     None,
-                                    _async_stop_outcome_error(
+                                    _stop_outcome_error(
                                         halt, "stopped during retry backoff"
                                     ),
                                     made,
@@ -1094,7 +1082,9 @@ async def _async_collected_map(
                     if rem_budget is not None and rem_budget <= 0:
                         halt.stop(RunStatus.TIMED_OUT)
                         break
-                    await keyed._wait_for_release_async(rem_budget)
+                    await keyed._wait_for_release_async(
+                        rem_budget, stop_event=stop_event
+                    )
                     continue
                 if next_wake is not None:
                     if deadline is not None and next_wake > deadline:
@@ -1197,45 +1187,19 @@ async def _async_collected_map(
                     await asyncio.wait(set(in_flight), timeout=drain)
                 _drain_completions()
 
-        for d_until, d_idx, _d_item, _dc, d_reason in deferred_heap:
-            if results[d_idx] is _PENDING:
-                results[d_idx] = _Failure(Deferred(d_until, d_reason))
-        for q in key_queues.values():
-            for q_idx, _q_item in q:
-                unstarted_indices.append(q_idx)
-        unresolved = list(in_flight.values()) + unstarted_indices
-        if halt.timed_out:
-            assert timeout is not None
-            _mark_timeout_indices(results, unresolved, timeout)
-            if total is not None:
-                for idx in range(len(results), total):
-                    results.append(_timeout_failure(timeout, idx))
-                    meta.append((0, 0.0))
-                    keys.append(None)
-        elif halt.aborted:
-            reason = (
-                f"aborted by stop_on ({type(halt.error).__name__})"
-                if halt.error is not None
-                else f"aborted after {failures} failures (max_errors={max_errors})"
-            )
-            for idx in unresolved:
-                if results[idx] is _PENDING:
-                    results[idx] = _Failure(Aborted(reason))
-            if total is not None:
-                pad = total - len(results)
-                results.extend(_Failure(Aborted(reason)) for _ in range(pad))
-                meta.extend((0, 0.0) for _ in range(pad))
-                keys.extend(None for _ in range(pad))
-        elif halt.cancelled:
-            reason = "cancelled by StopToken"
-            for idx in unresolved:
-                if results[idx] is _PENDING:
-                    results[idx] = _Failure(Cancelled(reason))
-            if total is not None:
-                pad = total - len(results)
-                results.extend(_Failure(Cancelled(reason)) for _ in range(pad))
-                meta.extend((0, 0.0) for _ in range(pad))
-                keys.extend(None for _ in range(pad))
+        _fill_collected_aftermath(
+            results,
+            meta,
+            keys,
+            halt=halt,
+            timeout=timeout,
+            total=total,
+            failures=failures,
+            max_errors=max_errors,
+            unresolved=list(in_flight.values()) + unstarted_indices,
+            deferred_heap=deferred_heap,
+            key_queues=key_queues.values(),
+        )
     finally:
         if keyed is not None and keyed_in_flight:
             for kkey_rem in list(keyed_in_flight.values()):

@@ -357,6 +357,23 @@ class Limiter:
         self._updated = max(self._updated, now)
         self._rate = min(self._ceiling, max(self._floor, new_rate))
 
+    def _set_rate(self, spec: RateLimit) -> None:
+        """Update the limiter's rate spec live while preserving accrued tokens."""
+        with self._lock:
+            now = self._clock.now()
+            elapsed = max(0.0, now - self._updated)
+            self._tokens = min(self._capacity, self._tokens + elapsed * self._rate)
+            self._updated = max(self._updated, now)
+            self._spec = spec
+            self._rate = spec.per_second
+            self._ceiling = self._rate
+            self._floor = max(self._ceiling * _AIMD_FLOOR_FRAC, 1e-12)
+            self._ai_per_s = (
+                self._ceiling * (1.0 - _AIMD_DECREASE) / _AIMD_RECOVER_SECONDS
+            )
+            self._capacity = float(spec.burst)
+            self._tokens = min(self._tokens, self._capacity)
+
     def _on_throttle(self, sent_at: float | None = None) -> None:
         """Record an upstream throttle signal (multiplicative decrease when adaptive).
 
@@ -584,6 +601,8 @@ class KeyedLimiter:
         "_clock",
         "_lock",
         "_cond",
+        "_async_waiters",
+        "_release_seq",
         "_keys",
         "_rate_overrides",
     )
@@ -640,6 +659,10 @@ class KeyedLimiter:
         self._clock: Clock = clock if clock is not None else _SYSTEM_CLOCK
         self._lock = threading.Lock()
         self._cond = threading.Condition(self._lock)
+        self._async_waiters: set[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = (
+            set()
+        )
+        self._release_seq = 0
         self._keys: OrderedDict[KeyType, _KeyBucket] = OrderedDict()
         self._rate_overrides: dict[KeyType, RateLimit] = {}
 
@@ -700,17 +723,7 @@ class KeyedLimiter:
             if self._backend is not None or entry.limiter is None:
                 entry.limiter = self._make_limiter_locked(key)
                 return
-            lim = entry.limiter
-            with lim._lock:
-                now = lim._clock.now()
-                elapsed = max(0.0, now - lim._updated)
-                lim._tokens = min(lim._capacity, lim._tokens + elapsed * lim._rate)
-                lim._updated = max(lim._updated, now)
-                lim._spec = spec
-                lim._rate = spec.per_second
-                lim._ceiling = lim._rate
-                lim._capacity = float(spec.burst)
-                lim._tokens = min(lim._tokens, lim._capacity)
+            entry.limiter._set_rate(spec)
 
     def pause(self, key: KeyType, seconds: float) -> None:
         """Hold all slots for *key* only for *seconds* (e.g. HTTP 429 Retry-After)."""
@@ -779,24 +792,69 @@ class KeyedLimiter:
 
     def _release(self, key: KeyType) -> None:
         """Release one in-flight slot for *key* (safe to call from finally)."""
+        waiters: set[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = set()
         with self._cond:
             entry = self._keys.get(key)
             if entry is not None and entry.in_flight > 0:
                 entry.in_flight -= 1
+                self._release_seq += 1
                 self._cond.notify_all()
+                if self._async_waiters:
+                    waiters, self._async_waiters = self._async_waiters, set()
+        for loop, ev in waiters:
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(ev.set)
 
     def _wait_for_release(self, timeout: float | None = None) -> None:
-        """Wait briefly for another thread to release a ``max_in_flight`` slot."""
+        """Wait for another thread to release a ``max_in_flight`` slot."""
         wait_for = 0.02 if timeout is None else min(max(0.0, timeout), 0.02)
         if wait_for <= 0:
             return
         with self._cond:
             self._cond.wait(timeout=wait_for)
 
-    async def _wait_for_release_async(self, max_wait: float | None = None) -> None:
-        """Yield to the event loop briefly so another coroutine can release a slot."""
-        wait_for = 0.005 if max_wait is None else min(max(0.0, max_wait), 0.005)
-        await asyncio.sleep(wait_for)
+    async def _wait_for_release_async(
+        self,
+        max_wait: float | None = None,
+        *,
+        since_seq: int | None = None,
+        stop_event: asyncio.Event | None = None,
+    ) -> None:
+        """Wait until another coroutine/thread releases a ``max_in_flight`` slot."""
+        if max_wait is not None and max_wait <= 0:
+            return
+        if stop_event is not None and stop_event.is_set():
+            return
+        loop = asyncio.get_running_loop()
+        ev = asyncio.Event()
+        entry = (loop, ev)
+        with self._lock:
+            if since_seq is not None and self._release_seq != since_seq:
+                return
+            self._async_waiters.add(entry)
+        try:
+            wait_for = 0.05 if max_wait is None else min(max_wait, 0.05)
+            if stop_event is not None:
+                rel_t = asyncio.create_task(ev.wait())
+                stop_t = asyncio.create_task(stop_event.wait())
+                try:
+                    await asyncio.wait(
+                        {rel_t, stop_t},
+                        timeout=wait_for,
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                finally:
+                    for t in (rel_t, stop_t):
+                        if not t.done():
+                            t.cancel()
+                            with contextlib.suppress(asyncio.CancelledError):
+                                await t
+            else:
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(ev.wait(), timeout=wait_for)
+        finally:
+            with self._lock:
+                self._async_waiters.discard(entry)
 
     def _limiter_for_key(self, key: KeyType) -> Limiter | None:
         with self._lock:

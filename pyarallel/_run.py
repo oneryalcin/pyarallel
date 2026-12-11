@@ -17,7 +17,14 @@ import threading
 from collections.abc import Callable, Iterable
 from typing import Any
 
-from .result import _PENDING, RunStatus, _Failure
+from .result import (
+    _PENDING,
+    Aborted,
+    Cancelled,
+    Deferred,
+    RunStatus,
+    _Failure,
+)
 
 StopOn = tuple[type[Exception], ...] | Callable[[Exception], bool]
 
@@ -169,3 +176,73 @@ def _mark_timeout_indices(
     for idx in indices:
         if results[idx] is _PENDING:
             results[idx] = _timeout_failure(timeout, idx)
+
+
+def _stop_outcome_error(halt: _RunStop | None, msg: str) -> Exception:
+    """Build the outcome exception matching the run's recorded stop reason."""
+    if halt is not None and halt.aborted:
+        return Aborted(msg)
+    if halt is not None and halt.timed_out:
+        return TimeoutError(msg)
+    return Cancelled(msg)
+
+
+def _fill_collected_aftermath(
+    results: list[Any],
+    meta: list[tuple[int, float]],
+    keys: list[str | int | bytes | None],
+    *,
+    halt: _RunStop,
+    timeout: float | None,
+    total: int | None,
+    failures: int,
+    max_errors: int | None,
+    unresolved: list[int],
+    deferred_heap: Iterable[tuple[float, int, Any, int, str]],
+    key_queues: Iterable[Iterable[tuple[int, Any]]],
+) -> None:
+    """Populate unresolved, deferred, and unseen sized slots after a run ends.
+
+    Shared pure bookkeeping for sync, sequential, and async collected maps:
+    never touches the input source after a stop.
+    """
+    for d_until, d_idx, _d_item, _dcount, d_reason in deferred_heap:
+        if results[d_idx] is _PENDING:
+            results[d_idx] = _Failure(Deferred(d_until, d_reason))
+    all_unresolved = list(unresolved)
+    for q in key_queues:
+        for q_idx, _q_item in q:
+            all_unresolved.append(q_idx)
+
+    if halt.timed_out:
+        assert timeout is not None
+        _mark_timeout_indices(results, all_unresolved, timeout)
+        if total is not None:
+            for idx in range(len(results), total):
+                results.append(_timeout_failure(timeout, idx))
+                meta.append((0, 0.0))
+                keys.append(None)
+    elif halt.aborted:
+        reason = (
+            f"aborted by stop_on ({type(halt.error).__name__})"
+            if halt.error is not None
+            else f"aborted after {failures} failures (max_errors={max_errors})"
+        )
+        for idx in all_unresolved:
+            if results[idx] is _PENDING:
+                results[idx] = _Failure(Aborted(reason))
+        if total is not None:
+            pad = total - len(results)
+            results.extend(_Failure(Aborted(reason)) for _ in range(pad))
+            meta.extend((0, 0.0) for _ in range(pad))
+            keys.extend(None for _ in range(pad))
+    elif halt.cancelled:
+        reason = "cancelled by StopToken"
+        for idx in all_unresolved:
+            if results[idx] is _PENDING:
+                results[idx] = _Failure(Cancelled(reason))
+        if total is not None:
+            pad = total - len(results)
+            results.extend(_Failure(Cancelled(reason)) for _ in range(pad))
+            meta.extend((0, 0.0) for _ in range(pad))
+            keys.extend(None for _ in range(pad))
