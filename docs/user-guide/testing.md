@@ -189,6 +189,11 @@ window finishes in milliseconds. Virtual sleeps are additive across concurrent
 workers: elapsed time is exact under `sequential=True` or `concurrency=1`, and
 lower-bounded (`>=`) under higher concurrency.
 
+!!! note "Boundaries of `FakeClock`"
+    - **Cross-process backends (`backend=`):** `clock=` and `adaptive=True` are rejected when `backend=` is set (cross-process stores such as `SqliteLimiterBackend` coordinate on real wall-clock time across processes). Use an in-memory `Limiter(..., clock=FakeClock())` for virtual-time unit tests.
+    - **Wall-clock holes:** `drain=` always measures real wall-clock time (it is an OS thread/task shutdown grace period), and HTTP-date `Retry-After` headers (RFC 9110 timestamps) are computed against `datetime.now(UTC)` — use integer-seconds `Retry-After: 7` headers in virtual-time tests.
+    - **Don't spy on `Limiter.wait()`:** internal admission uses interruptible wait hooks so cancellation wakes promptly; assert pacing using `FakeClock.now()` timestamps or fake-server counters rather than subclassing `Limiter.wait()`.
+
 ## Checkpoint tests: count the calls
 
 The checkpoint contract is "a rerun skips every committed checkpoint row."

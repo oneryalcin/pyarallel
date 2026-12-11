@@ -29,7 +29,7 @@ result = parallel_map(
 )
 ```
 
-Supported periods: `"second"`, `"minute"`, `"hour"`. When `burst` is omitted, it defaults to `1` (steady spacing).
+Supported periods: `"second"`, `"minute"`, `"hour"`. When `burst` is omitted, it defaults to `1` (steady admission spacing). Tokens are acquired at **admission** (when an item is submitted to a worker), so if workers queue briefly or an item makes multiple downstream requests, arrivals at the server can show small bursts bounded by `window_size`.
 
 ## Sharing a Quota Across Calls (`Limiter`)
 
@@ -48,7 +48,7 @@ orders = parallel_map(fetch_order, order_ids, rate_limit=api_budget, retry=retry
 Both runs draw from the same bucket. When **any** task receives a `429 Retry-After`, `Retry.for_http()` pauses `api_budget` so **every** worker in the pool waits out the window together instead of stampeding the API.
 
 !!! tip "Multi-request items"
-    If a single item makes more than one API call (for example, paginated fetches) under a `Limiter`, grab extra tokens inside the task via [`current_run().limiter.wait()`](stopping-and-run-context.md#run-context-current_run) (or `await current_run().limiter.wait_async()` in async tasks — never call sync `.wait()` inside an `async def`). Note that `current_run().limiter` is `None` when using `KeyedLimiter` or `Bulkhead`.
+    If a single item makes more than one API call (for example, paginated fetches) under a `Limiter`, grab extra tokens inside the task via [`current_run().wait()`](stopping-and-run-context.md#run-context-current_run) (or `await current_run().wait_async()` in async tasks — never call sync `.wait()` inside an `async def`) so waits wake immediately if the run stops. Note that `current_run().limiter` is `None` when using `KeyedLimiter` or `Bulkhead`.
 
 ## Adaptive Rate Limiting (`adaptive=True`)
 
