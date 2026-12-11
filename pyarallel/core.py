@@ -131,7 +131,9 @@ class SyncStarmapOptions(TypedDict, total=False):
     window_size: int | None
     retry: Retry | None
     item_key: Callable[[tuple[Any, ...]], str | int | bytes] | None
+    max_errors: int | None
     stop_on: StopOn | None
+    stop: StopToken | None
     drain: float | None
     interrupt: InterruptMode
     breaker: KeyedBreaker | None
@@ -155,6 +157,7 @@ class SyncStreamOptions(TypedDict, total=False):
     on_progress: Callable[[int, int], None] | None
     max_errors: int | None
     stop_on: StopOn | None
+    stop: StopToken | None
     clock: Clock | None
     max_deferrals: int
     sequential: bool | None
@@ -1587,10 +1590,8 @@ def _collected_map(
     finally:
         if unregister_stop is not None:
             unregister_stop()
-        if keyed is not None and keyed_in_flight:
-            for kkey_rem in list(keyed_in_flight.values()):
-                keyed._release(kkey_rem)
-            keyed_in_flight.clear()
+        if keyed is not None:
+            keyed._release_all(keyed_in_flight)
         # Release any in-flight half-open breaker probes even on escaping errors.
         if breaker is not None and breaker_probe:
             for bkey_p, is_p in list(breaker_probe.values()):
@@ -2012,6 +2013,7 @@ def _sequential_iter(
     on_progress: Callable[[int, int], None] | None,
     max_errors: int | None,
     stop_on: StopOn | None = None,
+    stop: StopToken | None = None,
     clock: Clock | None = None,
     max_deferrals: int = 12,
     worker_init: Callable[[], None] | None,
@@ -2024,8 +2026,8 @@ def _sequential_iter(
         else (keyed._clock if keyed is not None else _SYSTEM_CLOCK)
     )
     bucket = _as_limiter(rate_limit, clock=clock)
-    run_stop = StopToken()
-    run_ctx = RunContext(limiter=bucket, token=run_stop)
+    run_stop = stop if stop is not None else StopToken()
+    run_ctx = RunContext(limiter=bucket, token=run_stop, caller_stop=stop)
     halt = _RunStop(on_stop=run_ctx.stop)
     task_fn = _build_task_fn(
         fn,
@@ -2039,6 +2041,8 @@ def _sequential_iter(
         keyed_limiter=keyed,
     )
     total = _total_if_known(items)
+    if run_stop.stopped:
+        return
     if worker_init is not None:
         worker_init()
     failures = 0
@@ -2127,7 +2131,9 @@ def parallel_starmap[R](
     window_size: int | None = None,
     retry: Retry | None = None,
     item_key: Callable[[tuple[Any, ...]], str | int | bytes] | None = None,
+    max_errors: int | None = None,
     stop_on: StopOn | None = None,
+    stop: StopToken | None = None,
     drain: float | None = None,
     interrupt: InterruptMode = "raise",
     breaker: KeyedBreaker | None = None,
@@ -2171,7 +2177,9 @@ def parallel_starmap[R](
                 window_size=window_size,
                 retry=retry,
                 item_key=item_key,
+                max_errors=max_errors,
                 stop_on=stop_on,
+                stop=stop,
                 drain=drain,
                 interrupt=interrupt,
                 breaker=breaker,
@@ -2198,7 +2206,9 @@ def parallel_starmap[R](
         window_size=window_size,
         retry=retry,
         item_key=item_key,
+        max_errors=max_errors,
         stop_on=stop_on,
+        stop=stop,
         drain=drain,
         interrupt=interrupt,
         breaker=breaker,
@@ -2224,6 +2234,7 @@ def parallel_iter[T, R](
     on_progress: Callable[[int, int], None] | None = None,
     max_errors: int | None = None,
     stop_on: StopOn | None = None,
+    stop: StopToken | None = None,
     clock: Clock | None = None,
     max_deferrals: int = 12,
     sequential: bool = False,
@@ -2312,6 +2323,7 @@ def parallel_iter[T, R](
             on_progress=on_progress,
             max_errors=max_errors,
             stop_on=stop_on,
+            stop=stop,
             clock=clock,
             max_deferrals=max_deferrals,
             worker_init=worker_init,
@@ -2325,8 +2337,8 @@ def parallel_iter[T, R](
         else (keyed._clock if keyed is not None else _SYSTEM_CLOCK)
     )
     bucket = _as_limiter(rate_limit, clock=clock)
-    run_stop = StopToken()
-    run_ctx = RunContext(limiter=bucket, token=run_stop)
+    run_stop = stop if stop is not None else StopToken()
+    run_ctx = RunContext(limiter=bucket, token=run_stop, caller_stop=stop)
     halt = _RunStop(on_stop=run_ctx.stop)
     task_fn = _build_task_fn(
         fn,
@@ -2558,15 +2570,21 @@ def parallel_iter[T, R](
                 if not in_flight and not deferred_heap and not key_queues:
                     break
                 continue
+            if run_stop.stopped and not halt.aborted:
+                return
             wait_to = (
                 max(0.0, next_wake - eff_clock.now())
                 if next_wake is not None and eff_clock is _SYSTEM_CLOCK
                 else None
             )
+            if stop is not None:
+                wait_to = 0.1 if wait_to is None else min(wait_to, 0.1)
             done, _pending = wait(
                 in_flight, timeout=wait_to, return_when=FIRST_COMPLETED
             )
             if not done:
+                if run_stop.stopped and not halt.aborted:
+                    return
                 _admit()
                 continue
             for future in done:
@@ -2635,7 +2653,7 @@ def parallel_iter[T, R](
                     yield ordered_result
                     if _yield_ends_stream(ordered_result):
                         return
-                if run_stop.stopped and not halt.aborted and not buffered:
+                if run_stop.stopped and not halt.aborted:
                     return
                 if fatal_yielded:
                     return
@@ -2643,8 +2661,6 @@ def parallel_iter[T, R](
             else:
                 _admit()
     finally:
-        if keyed is not None and keyed_in_flight:
-            for kkey_rem in list(keyed_in_flight.values()):
-                keyed._release(kkey_rem)
-            keyed_in_flight.clear()
+        if keyed is not None:
+            keyed._release_all(keyed_in_flight)
         pool.shutdown(wait=False, cancel_futures=True)

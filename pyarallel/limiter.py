@@ -805,6 +805,14 @@ class KeyedLimiter:
             with contextlib.suppress(RuntimeError):
                 loop.call_soon_threadsafe(ev.set)
 
+    def _release_all(self, in_flight: dict[int, KeyType]) -> None:
+        """Release every tracked in-flight slot and clear *in_flight*."""
+        if not in_flight:
+            return
+        for kkey in list(in_flight.values()):
+            self._release(kkey)
+        in_flight.clear()
+
     def _wait_for_release(self, timeout: float | None = None) -> None:
         """Wait for another thread to release a ``max_in_flight`` slot."""
         wait_for = 0.02 if timeout is None else min(max(0.0, timeout), 0.02)

@@ -89,7 +89,9 @@ def parallel_starmap[R](
     window_size: int | None = None,
     retry: Retry | None = None,
     item_key: Callable[[tuple[Any, ...]], str | int | bytes] | None = None,
+    max_errors: int | None = None,
     stop_on: tuple[type[Exception], ...] | Callable[[Exception], bool] | None = None,
+    stop: StopToken | None = None,
     drain: float | None = None,
     interrupt: Literal["raise", "stop"] = "raise",
     breaker: KeyedBreaker | None = None,
@@ -101,7 +103,7 @@ def parallel_starmap[R](
 ) -> ParallelResult[R]
 ```
 
-Like `parallel_map`, unpacking each tuple in `items` as `fn(*args)`. Does not accept `checkpoint*`, `max_errors`, or `stop` (for those, wrap `fn` to accept a single argument and call `parallel_map`).
+Like `parallel_map`, unpacking each tuple in `items` as `fn(*args)`. Does not accept `checkpoint*` (for resumable runs, wrap `fn` to accept a single argument and call `parallel_map`).
 
 ---
 
@@ -123,6 +125,7 @@ def parallel_iter[T, R](
     on_progress: Callable[[int, int], None] | None = None,
     max_errors: int | None = None,
     stop_on: tuple[type[Exception], ...] | Callable[[Exception], bool] | None = None,
+    stop: StopToken | None = None,
     clock: Clock | None = None,
     max_deferrals: int = 12,
     sequential: bool = False,
@@ -181,6 +184,7 @@ Returned by `parallel_map`, `parallel_starmap`, `async_parallel_map`, and `async
 | `.successes()` | `list[tuple[int, R]]` | `(index, value)` pairs for succeeded items |
 | `.failures()` | `list[tuple[int, Exception]]` | `(index, error)` pairs for all non-ok items |
 | `.deferred()` | `list[tuple[int, Deferred]]` | `(index, Deferred)` pairs for items still deferred when the run ended |
+| `.skipped()` | `list[tuple[int, Skipped]]` | `(index, Skipped)` pairs for items skipped by an open `KeyedBreaker` |
 | `.item_results()` | `list[ItemResult[R]]` | Full `ItemResult` receipts (including `key`, `attempts`, `duration`) |
 | `.raise_on_failure()` | `None` | Raises `ExceptionGroup` if `.failures()` is non-empty (does not raise on a truncated unsized run with zero failed items — use `.values()` to fail on any truncation) |
 

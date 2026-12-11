@@ -82,7 +82,7 @@ class Skipped(RuntimeError):
 
     Distinguishable from genuine failures and run-wide truncations:
     ``isinstance(exc, Skipped)``. Carries ``.reason`` and ``.key`` so callers
-    can record or reschedule skipped targets separately from failed items.
+    can inspect skipped targets via ``result.skipped()`` separately from failed items.
     """
 
     def __init__(self, reason: str, *, key: str | int | bytes | None = None) -> None:
@@ -453,6 +453,14 @@ class ParallelResult[R]:
             (i, f.exception)
             for i, f in enumerate(self._entries)
             if isinstance(f, _Failure) and isinstance(f.exception, Deferred)
+        ]
+
+    def skipped(self) -> list[tuple[int, Skipped]]:
+        """``(index, Skipped)`` for each item skipped by an open ``KeyedBreaker``."""
+        return [
+            (i, f.exception)
+            for i, f in enumerate(self._entries)
+            if isinstance(f, _Failure) and isinstance(f.exception, Skipped)
         ]
 
     def item_results(self) -> list[ItemResult[R]]:

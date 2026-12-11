@@ -148,7 +148,9 @@ class AsyncStarmapOptions(TypedDict, total=False):
     window_size: int | None
     retry: Retry | None
     item_key: Callable[[tuple[Any, ...]], str | int | bytes] | None
+    max_errors: int | None
     stop_on: StopOn | None
+    stop: StopToken | None
     drain: float | None
     breaker: KeyedBreaker | None
     clock: Clock | None
@@ -168,8 +170,120 @@ class AsyncStreamOptions(TypedDict, total=False):
     on_progress: Callable[[int, int], None] | None
     max_errors: int | None
     stop_on: StopOn | None
+    stop: StopToken | None
     clock: Clock | None
     max_deferrals: int
+
+
+def _validate_async_stream_args(
+    concurrency: int,
+    window_size: int | None,
+    task_timeout: float | None,
+    max_errors: int | None,
+    max_deferrals: int,
+    stop_on: StopOn | None,
+    clock: Clock | None,
+    retry: Retry | None,
+    rate_limit: Limiter | KeyedLimiter | RateLimit | float | None,
+) -> None:
+    if window_size is not None and window_size < 1:
+        raise ValueError(f"window_size must be >= 1, got {window_size}")
+    if not isinstance(concurrency, int) or concurrency < 1:
+        raise ValueError(f"concurrency must be >= 1, got {concurrency}")
+    _validate_timeout(task_timeout, "task_timeout")
+    _validate_max_errors(max_errors)
+    _validate_max_deferrals(max_deferrals)
+    _validate_stop_on(stop_on)
+    _validate_async_clock(clock, retry, rate_limit)
+
+
+def _handle_stream_defer(
+    idx: int,
+    orig_item: Any,
+    key: str | int | bytes | None,
+    outcome: _Outcome,
+    defer_counts: dict[int, int],
+    max_deferrals: int,
+    deferred_heap: list[tuple[float, int, Any, int, str]],
+) -> ItemResult[Any] | None:
+    """Record a deferred stream item; return a ``Starved`` ItemResult if capped."""
+    assert outcome.deferred_until is not None
+    dcount = defer_counts.get(idx, 0) + 1
+    defer_counts[idx] = dcount
+    if dcount > max_deferrals:
+        return ItemResult(
+            idx,
+            error=Starved(dcount, outcome.deferred_reason),
+            attempts=0,
+            duration=outcome.duration,
+            key=key,
+        )
+    heapq.heappush(
+        deferred_heap,
+        (outcome.deferred_until, idx, orig_item, dcount, outcome.deferred_reason),
+    )
+    return None
+
+
+def _attach_async_stop(
+    run_stop: StopToken,
+) -> tuple[asyncio.Event, Callable[[], None], asyncio.Task[Any]]:
+    """Bridge a thread-safe ``StopToken`` into an event-loop wakeup task."""
+    loop = asyncio.get_running_loop()
+    stop_event = asyncio.Event()
+
+    def _wake() -> None:
+        with contextlib.suppress(RuntimeError):
+            loop.call_soon_threadsafe(stop_event.set)
+
+    return stop_event, run_stop._register(_wake), asyncio.create_task(stop_event.wait())
+
+
+async def _detach_async_stop(
+    unregister: Callable[[], None] | None,
+    stop_task: asyncio.Task[Any] | None,
+) -> None:
+    """Clean up the ``StopToken`` bridge and cancel its wakeup task."""
+    if unregister is not None:
+        unregister()
+    if stop_task is not None:
+        stop_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await stop_task
+
+
+async def _cancel_tasks(tasks: Iterable[asyncio.Task[Any]]) -> None:
+    """Cancel and await *tasks*, suppressing cancellation and task errors."""
+    task_list = list(tasks)
+    for task in task_list:
+        task.cancel()
+    for task in task_list:
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await task
+
+
+async def _sleep_until_or_stop(
+    sleep_for: float,
+    stop_task: asyncio.Task[Any] | None,
+    eff_clock: Clock,
+) -> bool:
+    """Sleep *sleep_for* seconds, waking on *stop_task*; returns True if stopped."""
+    if sleep_for <= 0:
+        return False
+    if eff_clock is _SYSTEM_CLOCK and stop_task is not None:
+        sleep_t = asyncio.create_task(asyncio.sleep(sleep_for))
+        try:
+            done, _ = await asyncio.wait(
+                {sleep_t, stop_task}, return_when=asyncio.FIRST_COMPLETED
+            )
+            return stop_task in done
+        finally:
+            if not sleep_t.done():
+                sleep_t.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await sleep_t
+    await eff_clock.asleep(sleep_for)
+    return False
 
 
 class _VirtualTimeout(Exception):
@@ -645,18 +759,7 @@ async def _async_collected_map(
     # StopToken bridge: stop() may arrive from any thread (a signal
     # handler, a watchdog) or from a task calling current_run().stop() /
     # stop_on= — call_soon_threadsafe wakes the driver's wait immediately.
-    loop = asyncio.get_running_loop()
-    stop_event = asyncio.Event()
-
-    def _wake_driver() -> None:
-        # Must work from any thread (signal handlers, watchdogs).
-        # The run may have ended between stop()'s callback copy and
-        # this call — a closed loop is a no-op, not an error.
-        with contextlib.suppress(RuntimeError):
-            loop.call_soon_threadsafe(stop_event.set)
-
-    unregister: Callable[[], None] | None = run_stop._register(_wake_driver)
-    stop_task: asyncio.Task[Any] | None = asyncio.create_task(stop_event.wait())
+    stop_event, unregister, stop_task = _attach_async_stop(run_stop)
 
     async def _run(item: Any, idx: int, kkey: KeyType | None = None) -> _Outcome | None:
         """Run one item and enqueue its completion before returning.
@@ -1201,26 +1304,15 @@ async def _async_collected_map(
             key_queues=key_queues.values(),
         )
     finally:
-        if keyed is not None and keyed_in_flight:
-            for kkey_rem in list(keyed_in_flight.values()):
-                keyed._release(kkey_rem)
-            keyed_in_flight.clear()
+        if keyed is not None:
+            keyed._release_all(keyed_in_flight)
         if breaker is not None and breaker_probe:
             for bkey_p, is_p in list(breaker_probe.values()):
                 if is_p:
                     breaker._on_probe_aborted(bkey_p)
             breaker_probe.clear()
-        if unregister is not None:
-            unregister()
-        if stop_task is not None:
-            stop_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await stop_task
-        for task in in_flight:
-            task.cancel()
-        for task in in_flight:
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await task
+        await _detach_async_stop(unregister, stop_task)
+        await _cancel_tasks(in_flight)
         if store is not None:
             store.close()
 
@@ -1242,7 +1334,9 @@ async def async_parallel_starmap[R](
     window_size: int | None = None,
     retry: Retry | None = None,
     item_key: Callable[[tuple[Any, ...]], str | int | bytes] | None = None,
+    max_errors: int | None = None,
     stop_on: StopOn | None = None,
+    stop: StopToken | None = None,
     drain: float | None = None,
     breaker: KeyedBreaker | None = None,
     clock: Clock | None = None,
@@ -1268,7 +1362,9 @@ async def async_parallel_starmap[R](
         window_size=window_size,
         retry=retry,
         item_key=item_key,
+        max_errors=max_errors,
         stop_on=stop_on,
+        stop=stop,
         drain=drain,
         breaker=breaker,
         clock=clock,
@@ -1290,6 +1386,7 @@ async def async_parallel_iter[T, R](
     on_progress: Callable[[int, int], None] | None = None,
     max_errors: int | None = None,
     stop_on: StopOn | None = None,
+    stop: StopToken | None = None,
     clock: Clock | None = None,
     max_deferrals: int = 12,
 ) -> AsyncIterator[ItemResult[R]]:
@@ -1350,15 +1447,17 @@ async def async_parallel_iter[T, R](
     attached to every yielded ``ItemResult``; ``index`` remains the ordering
     field.
     """
-    if window_size is not None and window_size < 1:
-        raise ValueError(f"window_size must be >= 1, got {window_size}")
-    if not isinstance(concurrency, int) or concurrency < 1:
-        raise ValueError(f"concurrency must be >= 1, got {concurrency}")
-    _validate_timeout(task_timeout, "task_timeout")
-    _validate_max_errors(max_errors)
-    _validate_max_deferrals(max_deferrals)
-    _validate_stop_on(stop_on)
-    _validate_async_clock(clock, retry, rate_limit)
+    _validate_async_stream_args(
+        concurrency,
+        window_size,
+        task_timeout,
+        max_errors,
+        max_deferrals,
+        stop_on,
+        clock,
+        retry,
+        rate_limit,
+    )
 
     keyed = rate_limit if isinstance(rate_limit, KeyedLimiter) else None
     eff_clock = (
@@ -1369,9 +1468,12 @@ async def async_parallel_iter[T, R](
     window = window_size if window_size is not None else 2 * concurrency
     semaphore = asyncio.Semaphore(concurrency)
     limiter = _as_limiter(rate_limit, clock=clock)
-    run_stop = StopToken()
-    run_ctx = RunContext(limiter=limiter, token=run_stop)
+    run_stop = stop if stop is not None else StopToken()
+    run_ctx = RunContext(limiter=limiter, token=run_stop, caller_stop=stop)
     halt = _RunStop(on_stop=run_ctx.stop)
+    stop_event: asyncio.Event | None = None
+    unregister: Callable[[], None] | None = None
+    stop_task: asyncio.Task[Any] | None = None
 
     async def _run(item: Any, kkey: KeyType | None = None) -> _Outcome:
         ctx_token = _CURRENT_RUN.set(run_ctx)
@@ -1389,6 +1491,7 @@ async def async_parallel_iter[T, R](
                     stop_on=stop_on,
                     halt=halt,
                     stop=run_stop,
+                    stop_event=stop_event,
                     keyed_limiter=keyed,
                     keyed_key=kkey,
                 )
@@ -1554,6 +1657,9 @@ async def async_parallel_iter[T, R](
         return False
 
     try:
+        stop_event, unregister, stop_task = _attach_async_stop(run_stop)
+        if run_stop.stopped:
+            return
         _maybe_start_pull()
         while in_flight or pull is not None or deferred_heap or key_queues:
             if not in_flight and pull is None:
@@ -1576,15 +1682,19 @@ async def async_parallel_iter[T, R](
                     if not deferred_heap and not key_queues:
                         break
                     if has_in_flight_blocked and keyed is not None:
-                        await keyed._wait_for_release_async(0.005)
+                        await keyed._wait_for_release_async(0.05, stop_event=stop_event)
                     elif next_wake is not None:
                         sleep_for = max(0.0, next_wake - eff_clock.now())
-                        if sleep_for > 0:
-                            await eff_clock.asleep(sleep_for)
+                        if await _sleep_until_or_stop(sleep_for, stop_task, eff_clock):
+                            return
                 continue
+            if run_stop.stopped and not halt.aborted:
+                return
             waiting: set[asyncio.Task[Any]] = set(in_flight)
             if pull is not None:
                 waiting.add(pull)
+            if stop_task is not None and not stop_task.done():
+                waiting.add(stop_task)
             wait_to = (
                 max(0.0, next_wake - eff_clock.now())
                 if next_wake is not None and eff_clock is _SYSTEM_CLOCK
@@ -1593,6 +1703,10 @@ async def async_parallel_iter[T, R](
             done, _pending = await asyncio.wait(
                 waiting, timeout=wait_to, return_when=asyncio.FIRST_COMPLETED
             )
+            if stop_task is not None and stop_task in done:
+                done.discard(stop_task)
+                if run_stop.stopped and not halt.aborted and not done:
+                    return
             if not done:
                 await _admit_ready()
                 _maybe_start_pull()
@@ -1610,29 +1724,19 @@ async def async_parallel_iter[T, R](
                 try:
                     outcome = task.result()
                     if outcome.deferred_until is not None:
-                        dcount = defer_counts.get(idx, 0) + 1
-                        defer_counts[idx] = dcount
-                        if dcount > max_deferrals:
-                            keys.pop(idx, None)
-                            result = ItemResult(
-                                idx,
-                                error=Starved(dcount, outcome.deferred_reason),
-                                attempts=0,
-                                duration=outcome.duration,
-                                key=key,
-                            )
-                        else:
-                            heapq.heappush(
-                                deferred_heap,
-                                (
-                                    outcome.deferred_until,
-                                    idx,
-                                    orig_item,
-                                    dcount,
-                                    outcome.deferred_reason,
-                                ),
-                            )
+                        starved = _handle_stream_defer(
+                            idx,
+                            orig_item,
+                            key,
+                            outcome,
+                            defer_counts,
+                            max_deferrals,
+                            deferred_heap,
+                        )
+                        if starved is None:
                             continue
+                        keys.pop(idx, None)
+                        result = starved
                     elif outcome.stopped and not outcome.fatal:
                         keys.pop(idx, None)
                         continue
@@ -1665,23 +1769,16 @@ async def async_parallel_iter[T, R](
                     yield ordered_result
                     if _yield_ends_stream(ordered_result):
                         return
-                if run_stop.stopped and not halt.aborted and not buffered:
+                if run_stop.stopped and not halt.aborted:
                     return
                 if fatal_yielded:
                     return
             await _admit_ready()
             _maybe_start_pull()
     finally:
-        if keyed is not None and keyed_in_flight:
-            for kkey_rem in list(keyed_in_flight.values()):
-                keyed._release(kkey_rem)
-            keyed_in_flight.clear()
+        await _detach_async_stop(unregister, stop_task)
+        if keyed is not None:
+            keyed._release_all(keyed_in_flight)
         if pull is not None:
-            pull.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await pull
-        for task in in_flight:
-            task.cancel()
-        for task in in_flight:
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await task
+            await _cancel_tasks((pull,))
+        await _cancel_tasks(in_flight)
