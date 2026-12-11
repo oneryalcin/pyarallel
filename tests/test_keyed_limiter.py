@@ -201,6 +201,9 @@ class TestKeyedLimiterAcceptance:
             admitted, _ = limiter._try_admit(f"host-{i}")
             assert admitted
             limiter._release(f"host-{i}")
+            # Advance virtual time so older hosts finish refilling and become
+            # genuinely idle (evicting active refill debt would break #88).
+            clock.advance(0.01)
         assert len(limiter._keys) <= 100
 
     def test_live_set_rate_slows_specific_key_mid_run(self) -> None:
@@ -703,3 +706,98 @@ class TestKeyedLimiterColdReviewRegressions:
             assert lim.in_flight("k") == 0
 
         asyncio.run(_run())
+
+    def test_eviction_does_not_reset_active_per_key_pacing(self) -> None:
+        """Issue #88: keys with refill debt must not be evicted and reset."""
+        clock = FakeClock()
+        seen: list[tuple[str, float]] = []
+        lim = KeyedLimiter(
+            key=lambda it: it[0],
+            rate=RateLimit(1, "second"),
+            max_keys=2,
+            clock=clock,
+        )
+        items = [(h, i) for i in range(4) for h in "abc"]
+        parallel_map(
+            lambda it: seen.append((it[0], clock.now())),
+            items,
+            workers=1,
+            rate_limit=lim,
+            clock=clock,
+        )
+        by_host = {h: [t for k, t in seen if k == h] for h in "abc"}
+        for h in "abc":
+            assert len(by_host[h]) == 4, f"{h}: {by_host[h]}"
+            # Each host must be spaced >= 1.0s apart across all 4 calls.
+            gaps = [b - a for a, b in zip(by_host[h], by_host[h][1:], strict=False)]
+            assert all(g >= 0.99 for g in gaps), f"{h}: {by_host[h]}"
+
+    def test_paused_keys_at_head_do_not_starve_idle_eviction(self) -> None:
+        """Second-chance rotation evicts idle keys behind >= 8 paused keys."""
+        clock = FakeClock()
+        lim = KeyedLimiter(
+            key=lambda x: x,
+            rate=RateLimit(100, "second"),
+            max_keys=8,
+            clock=clock,
+        )
+        for i in range(8):
+            lim.pause(f"paused-{i}", 60.0)
+        for j in range(128):
+            adm, _ = lim._try_admit(f"idle-{j}")
+            assert adm
+            lim._release(f"idle-{j}")
+            clock.advance(0.05)  # refill debt clears -> eligible for eviction
+        # 8 paused keys + at most a small bounded number of active keys (not 136!).
+        assert len(lim._keys) <= 16
+        # After pauses expire, cache drains back to max_keys on next access.
+        clock.advance(70.0)
+        lim._try_admit("paused-0")
+        lim._release("paused-0")
+        assert len(lim._keys) <= 8
+
+    def test_set_rate_override_survives_idle_key_eviction(self) -> None:
+        """Issue #89: set_rate overrides are configuration, not LRU cache."""
+        clock = FakeClock()
+        times: list[tuple[str, float]] = []
+        lim = KeyedLimiter(
+            key=lambda it: it[0],
+            rate=RateLimit(100, "second"),
+            max_keys=2,
+            clock=clock,
+        )
+        lim.set_rate("slow", RateLimit(1, "minute"))
+        items = [
+            ("slow", 0),
+            ("x", 0),
+            ("y", 0),
+            ("slow", 1),
+            ("x", 1),
+            ("y", 1),
+            ("slow", 2),
+        ]
+        parallel_map(
+            lambda it: times.append((it[0], clock.now())),
+            items,
+            workers=1,
+            rate_limit=lim,
+            clock=clock,
+        )
+        slow_ts = [t for k, t in times if k == "slow"]
+        assert slow_ts == [0.0, 60.0, 120.0]
+
+        # Even after advancing past refill debt so "slow" CAN be evicted, the
+        # override must still apply when "slow" returns.
+        clock.advance(120.0)
+        lim._try_admit("z1")
+        lim._release("z1")
+        lim._try_admit("z2")
+        lim._release("z2")
+        # Now "slow" was evicted from _keys, yet its override still holds.
+        assert "slow" not in lim._keys
+        adm1, _ = lim._try_admit("slow")
+        assert adm1 is True
+        lim._release("slow")
+        adm2, delay = lim._try_admit("slow")
+        assert adm2 is False
+        assert delay >= 59.9

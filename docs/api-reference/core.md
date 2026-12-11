@@ -243,7 +243,7 @@ class Retry:
 | `retry_if` | `None` | Additional predicate `fn(exc) -> bool` |
 | `wait_from` | `None` | Extract server-requested wait in seconds; pauses the shared `Limiter` / `KeyedLimiter` |
 | `throttle_if` | `None` | Predicate marking an error as a throttle signal for `Limiter(..., adaptive=True)` |
-| `max_server_wait` | `600.0` | Cap on `wait_from` delays (`None` for uncapped) |
+| `max_server_wait` | `600.0` | Maximum server-mandated wait a worker will block for (`None` for uncapped); longer waits still pause the shared limiter for the full duration and fail the item without retrying early |
 | `clock` | `None` | Custom `Clock` (e.g. `FakeClock`) for virtual-time backoff |
 
 ### `Retry.for_http`

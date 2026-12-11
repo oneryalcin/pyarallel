@@ -629,6 +629,77 @@ class TestMaxServerWait:
         r = Retry(wait_from=lambda e: 30.0)
         assert r._server_wait(ValueError()) == 30.0
 
+    def test_exceeding_max_server_wait_does_not_retry_early_and_pauses_full_wait(self):
+        """Issue #92: max_server_wait bounds worker blocking, never early send."""
+        from pyarallel import Limiter, RateLimit, async_parallel_map
+        from pyarallel.testing import FakeClock
+
+        class _Err900(Exception):
+            def __init__(self) -> None:
+                self.response = type(
+                    "R", (), {"status_code": 429, "headers": {"Retry-After": "900"}}
+                )()
+
+        clock = FakeClock()
+        sent: list[float] = []
+        limiter = Limiter(RateLimit(10), clock=clock)
+
+        def call(i: int) -> int:
+            sent.append(clock.now())
+            raise _Err900()
+
+        res = parallel_map(
+            call,
+            [0],
+            rate_limit=limiter,
+            clock=clock,
+            retry=Retry.for_http(
+                on=(_Err900,),
+                attempts=3,
+                jitter=False,
+                clock=clock,
+                max_server_wait=600.0,
+            ),
+        )
+        # Must NOT retry early at t=600.0!
+        assert sent == [0.0]
+        assert not res.ok
+        assert res.item_results()[0].attempts == 1
+        # Shared limiter must still be paused for the full 900s server deadline.
+        assert limiter._not_before >= 900.0
+
+        # Async mirror
+        async def _async_case() -> None:
+            aclock = FakeClock()
+            asent: list[float] = []
+            alim = Limiter(RateLimit(10), clock=aclock)
+
+            async def acall(i: int) -> int:
+                asent.append(aclock.now())
+                raise _Err900()
+
+            ares = await async_parallel_map(
+                acall,
+                [0],
+                rate_limit=alim,
+                clock=aclock,
+                retry=Retry.for_http(
+                    on=(_Err900,),
+                    attempts=3,
+                    jitter=False,
+                    clock=aclock,
+                    max_server_wait=600.0,
+                ),
+            )
+            assert asent == [0.0]
+            assert not ares.ok
+            assert ares.item_results()[0].attempts == 1
+            assert alim._not_before >= 900.0
+
+        import asyncio
+
+        asyncio.run(_async_case())
+
 
 class TestProcessExecutorRetryPickling:
     """The Opus finding: process executor + lambda predicates used to fail

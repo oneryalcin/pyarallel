@@ -323,19 +323,35 @@ class Retry:
             return False
         return self.throttle_if(exc)
 
-    def _server_wait(self, exc: Exception) -> float | None:
-        """Server-mandated wait extracted from *exc*, or None.
+    def _raw_server_wait(self, exc: Exception) -> float | None:
+        """Unclamped server-mandated wait extracted from *exc*, or None.
 
-        Clamped to ``[0, max_server_wait]`` — a malformed ``Retry-After``
-        must not pin a worker thread (and, via the executor's atexit join,
-        the whole process) for an unbounded time.
+        Returns ``None`` if ``wait_from`` is unset, returns ``None``, or
+        returns a non-finite value (NaN/inf). Negative values clamp to ``0.0``.
         """
         if self.wait_from is None:
             return None
         wait = self.wait_from(exc)
         if wait is None:
             return None
-        wait = max(0.0, float(wait))
+        val = float(wait)
+        if not math.isfinite(val):
+            return None
+        return max(0.0, val)
+
+    def _exceeds_max_server_wait(self, wait: float | None) -> bool:
+        """True when *wait* exceeds ``max_server_wait`` (must not retry early)."""
+        return (
+            wait is not None
+            and self.max_server_wait is not None
+            and wait > self.max_server_wait
+        )
+
+    def _server_wait(self, exc: Exception) -> float | None:
+        """Server-mandated wait extracted from *exc*, clamped to ``max_server_wait``."""
+        wait = self._raw_server_wait(exc)
+        if wait is None:
+            return None
         if self.max_server_wait is not None:
             wait = min(wait, self.max_server_wait)
         return wait
