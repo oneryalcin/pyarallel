@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.13.0 — 2026-12-11 — rate-limit, retry-after, run-context, and deferral hardening
+
+- New: `RunContext.wait(timeout=None)` and `RunContext.wait_async(timeout=None)`
+  (#90) — acquire an extra token from the enclosing run's `Limiter` while waking
+  immediately and returning `False` if the run stops during a long `Retry-After`
+  pause. Prefer `ctx.wait()` / `await ctx.wait_async()` over calling
+  `ctx.limiter.wait()` directly inside tasks.
+- New: `Defer.after(seconds, *, reason="", clock=None)` (#93) — convenience
+  constructor for relative deferral durations in the run's clock domain so
+  callers cannot accidentally pass relative seconds to `Defer(until=...)`.
+- Fix: `KeyedLimiter` LRU eviction no longer drops keys that still hold active
+  pacing debt or a `Retry-After` pause, and preserves `set_rate()` overrides
+  across eviction (#88, #89). Uses O(1) bounded second-chance clock rotation so
+  100k+ distinct keys remain bounded without quadratic scans.
+- Fix: `Retry` no longer retries early when a server's `Retry-After` wait
+  exceeds `max_server_wait` (#92). The shared `Limiter` / `KeyedLimiter` is
+  still paused for the full server-requested deadline, while the current item
+  fails immediately without sending before the deadline. `Limiter` also chunks
+  long sleeps cleanly.
+- Fix: deferred items no longer consume `window_size` admission slots (#91), so
+  runnable items keep flowing while deferred work waits. Deferred items are
+  capped separately (`max(window_size * 16, 64)`, or `64` in sequential mode) so
+  unbounded generators stay bounded in memory.
+- Fix: `ItemResult.attempts` now preserves cumulative retry attempts across
+  `Defer` re-admissions in collected, sequential, streaming, and timed-out
+  aftermath results (#93).
+- Fix: consistent `Aborted` message on queued items stopped before start once
+  `max_errors=` or `stop_on=` aborts a run (#84).
+- Fix: `_AdmissionQueue.pop_ready(now)` and immediate keyed slot release for
+  cancelled-before-start futures/tasks during `drain=` (#86).
+- Docs: updated user guides and API reference for `ctx.wait()`, `Defer.after()`,
+  separate `max_deferred` capacity, cumulative `attempts`, and fixed the
+  `SqliteLimiterBackend` docstring Companies House example (`120/min`).
+
 ## 0.12.0 — 2026-12-11 — production resilience & virtual-time testing
 
 - New: API symmetry polish — added `ParallelResult.skipped()` (mirroring
