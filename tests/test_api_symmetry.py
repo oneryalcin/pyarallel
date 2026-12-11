@@ -25,7 +25,6 @@ from pyarallel import (
     parallel_map,
     parallel_starmap,
 )
-from pyarallel import core as _core
 
 
 class _Refused(Exception):
@@ -320,41 +319,45 @@ def test_async_parallel_iter_stop_token_wakes_and_cancels_in_flight() -> None:
 
 
 def test_make_pool_uses_forkserver_on_linux_when_default_is_fork() -> None:
+    from pyarallel import _sync_exec
+
     fake_ctx = object()
     with (
-        mock.patch.object(_core.sys, "platform", "linux"),
+        mock.patch.object(_sync_exec.sys, "platform", "linux"),
         mock.patch.object(
-            _core.multiprocessing,
+            _sync_exec.multiprocessing,
             "get_all_start_methods",
             return_value=["fork", "forkserver", "spawn"],
         ),
         mock.patch.object(
-            _core.multiprocessing, "get_start_method", return_value="fork"
+            _sync_exec.multiprocessing, "get_start_method", return_value="fork"
         ),
         mock.patch.object(
-            _core.multiprocessing, "get_context", return_value=fake_ctx
+            _sync_exec.multiprocessing, "get_context", return_value=fake_ctx
         ) as get_ctx,
-        mock.patch.object(_core, "ProcessPoolExecutor") as ppe,
+        mock.patch.object(_sync_exec, "ProcessPoolExecutor") as ppe,
     ):
-        _core._make_pool("process", 2, None, None)
+        _sync_exec._make_pool("process", 2, None, None)
         get_ctx.assert_called_once_with("forkserver")
         assert ppe.call_args.kwargs["mp_context"] is fake_ctx
 
 
 def test_make_pool_respects_explicit_spawn_start_method_on_linux() -> None:
+    from pyarallel import _sync_exec
+
     with (
-        mock.patch.object(_core.sys, "platform", "linux"),
+        mock.patch.object(_sync_exec.sys, "platform", "linux"),
         mock.patch.object(
-            _core.multiprocessing,
+            _sync_exec.multiprocessing,
             "get_all_start_methods",
             return_value=["fork", "forkserver", "spawn"],
         ),
         mock.patch.object(
-            _core.multiprocessing, "get_start_method", return_value="spawn"
+            _sync_exec.multiprocessing, "get_start_method", return_value="spawn"
         ),
-        mock.patch.object(_core.multiprocessing, "get_context") as get_ctx,
-        mock.patch.object(_core, "ProcessPoolExecutor") as ppe,
+        mock.patch.object(_sync_exec.multiprocessing, "get_context") as get_ctx,
+        mock.patch.object(_sync_exec, "ProcessPoolExecutor") as ppe,
     ):
-        _core._make_pool("process", 2, None, None)
+        _sync_exec._make_pool("process", 2, None, None)
         get_ctx.assert_not_called()
         assert ppe.call_args.kwargs["mp_context"] is None

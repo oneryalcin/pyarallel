@@ -801,3 +801,18 @@ class TestKeyedLimiterColdReviewRegressions:
         adm2, delay = lim._try_admit("slow")
         assert adm2 is False
         assert delay >= 59.9
+
+    def test_parallel_iter_releases_bulkhead_on_failed_submit(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from pyarallel import _sync_stream
+
+        bh = Bulkhead(1)
+
+        def fail_submit(*args: Any, **kwargs: Any) -> Any:
+            raise RuntimeError("submit boom")
+
+        monkeypatch.setattr(_sync_stream, "_submit_task", fail_submit)
+        with pytest.raises(RuntimeError, match="submit boom"):
+            list(parallel_iter(lambda x: x, [1], workers=1, rate_limit=bh))
+        assert bh.in_flight("bulkhead") == 0

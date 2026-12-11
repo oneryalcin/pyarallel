@@ -86,8 +86,8 @@ class TestSyncItemKey:
         )
 
         for _item in stream:
-            assert stream.gi_frame is not None
-            assert len(stream.gi_frame.f_locals["keys"]) <= window
+            assert stream.gi_yieldfrom is not None
+            assert len(stream.gi_yieldfrom.gi_frame.f_locals["self"].keys) <= window
 
     @pytest.mark.parametrize("ordered", [False, True])
     def test_stream_keys_keep_index_ordering_contract(self, ordered):
@@ -193,7 +193,7 @@ class TestAsyncItemKey:
 
         async for _item in stream:
             assert stream.ag_frame is not None
-            assert len(stream.ag_frame.f_locals["keys"]) <= window
+            assert len(stream.ag_frame.f_locals["driver"].keys) <= window
 
     async def test_async_key_callable_is_rejected_before_task_creation(self):
         calls = []

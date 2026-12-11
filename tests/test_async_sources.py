@@ -320,3 +320,28 @@ class TestPullCancellationContract:
     async def test_exhausted_source_needs_no_close(self):
         r = [i.value async for i in async_parallel_iter(_double, _agen(3))]
         assert sorted(r) == [0, 2, 4]
+
+    def test_shutdown_asyncgens_does_not_raise_already_running(self):
+        """Leaving async_parallel_iter open must close cleanly on loop shutdown."""
+        errors: list[dict[str, object]] = []
+
+        async def _slow(x: int) -> int:
+            if x > 0:
+                await asyncio.sleep(5.0)
+            return x
+
+        loop = asyncio.new_event_loop()
+        loop.set_exception_handler(lambda _loop, ctx: errors.append(ctx))
+        try:
+
+            async def _main() -> None:
+                stream = async_parallel_iter(_slow, [0, 1, 2], concurrency=2)
+                first = await anext(stream)
+                assert first.value == 0
+                # Deliberately leave stream unclosed so shutdown_asyncgens closes it.
+
+            loop.run_until_complete(_main())
+            loop.run_until_complete(loop.shutdown_asyncgens())
+        finally:
+            loop.close()
+        assert errors == []
