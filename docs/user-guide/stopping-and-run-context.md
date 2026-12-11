@@ -115,10 +115,8 @@ def fetch_all_pages(user_id):
     ctx = current_run()
     pages = [fetch_page(user_id, page=1)]  # 1st token already paid at admission
     for page in range(2, 5):
-        if ctx is not None and ctx.stopped:
-            break  # exit cooperatively if the run is stopping
-        if ctx is not None and ctx.limiter is not None:
-            ctx.limiter.wait()  # pay for each additional API request
+        if ctx is not None and not ctx.wait():
+            break  # wakes immediately on stop, even during a long Retry-After pause
         pages.append(fetch_page(user_id, page=page))
     return pages
 
@@ -126,7 +124,8 @@ result = parallel_map(fetch_all_pages, user_ids, workers=4, rate_limit=limiter)
 ```
 
 `RunContext` exposes:
-- `ctx.limiter` — the active `Limiter` for the run (or `None` when no `Limiter` is active, or when using `KeyedLimiter` / `Bulkhead`; async tasks call `await ctx.limiter.wait_async()`).
+- `ctx.wait(timeout=None)` / `await ctx.wait_async(timeout=None)` — take one token from the run's limiter while waking immediately if the run stops (returning `False` on stop or timeout). Prefer these over `ctx.limiter.wait()` so long `Retry-After` pauses unblock at once on `Ctrl-C`, `stop_on=`, or `StopToken.stop()`.
+- `ctx.limiter` — the active `Limiter` for the run (or `None` when no `Limiter` is active, or when using `KeyedLimiter` / `Bulkhead`). If you call `ctx.limiter.wait()` directly, re-check `ctx.stopped` afterward.
 - `ctx.stopped` — `True` once any stop condition has fired.
 - `ctx.stop_reason` — optional string passed to `ctx.stop(reason)`.
 - `ctx.stop(reason=None)` — cooperatively stops the current run (and flips any caller `StopToken`).

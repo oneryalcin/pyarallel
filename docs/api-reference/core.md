@@ -198,7 +198,7 @@ Returned by `parallel_map`, `parallel_starmap`, `async_parallel_map`, and `async
 | `.ok` | `bool` | `True` if the item succeeded |
 | `.value` | `R \| None` | Result value (`None` if not `.ok`; check `.ok` or `.error` first) |
 | `.error` | `Exception \| None` | Exception if failed, else `None` |
-| `.attempts` | `int` | Number of attempts executed (`0` for checkpoint hits, skipped, or starved/deferred) |
+| `.attempts` | `int` | Number of attempts executed (`0` for checkpoint hits, skipped, or never-retried deferred/starved items; cumulative across `Defer` re-admissions) |
 | `.duration` | `float` | Wall/clock seconds spent executing the item |
 | `.key` | `str \| int \| bytes \| None` | Application key from `item_key=` (or `checkpoint_key=`) |
 

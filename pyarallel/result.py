@@ -9,6 +9,7 @@ from __future__ import annotations
 import enum
 import inspect
 import math
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any, overload
@@ -117,6 +118,31 @@ class Defer(Exception):
         self.until = float(until)
         self.reason = reason
 
+    @classmethod
+    def after(
+        cls,
+        seconds: float,
+        *,
+        reason: str = "",
+        clock: Any = None,
+    ) -> Defer:
+        """Create a ``Defer`` relative to *now* (``clock.now() + seconds``).
+
+        Avoids the common mistake of passing relative seconds to
+        ``Defer(until=...)`` (which expects an absolute monotonic timestamp).
+        """
+        if (
+            isinstance(seconds, bool)
+            or not isinstance(seconds, (int, float))
+            or not math.isfinite(seconds)
+            or seconds < 0
+        ):
+            raise ValueError(
+                f"Defer.after seconds must be a finite float >= 0, got {seconds!r}"
+            )
+        now = float(clock.now()) if clock is not None else time.monotonic()
+        return cls(until=now + float(seconds), reason=reason)
+
 
 class Deferred(RuntimeError):
     """An item was still deferred when the run ended (timeout, stop, or abort).
@@ -184,20 +210,23 @@ def _item_result(
     idx: int,
     outcome: _Outcome,
     key: str | int | bytes | None = None,
+    *,
+    extra_attempts: int = 0,
 ) -> ItemResult[Any]:
     """Build the streaming result item from a task outcome."""
+    attempts = outcome.attempts + extra_attempts
     if outcome.error is not None:
         return ItemResult(
             idx,
             error=outcome.error,
-            attempts=outcome.attempts,
+            attempts=attempts,
             duration=outcome.duration,
             key=key,
         )
     return ItemResult(
         idx,
         value=outcome.value,
-        attempts=outcome.attempts,
+        attempts=attempts,
         duration=outcome.duration,
         key=key,
     )
