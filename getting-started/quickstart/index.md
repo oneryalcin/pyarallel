@@ -1,134 +1,151 @@
 # Quick Start
 
-This page builds one safe API job, then shows the few choices you are most likely to change. For the complete surface, use [Which API Should I Use?](https://oneryalcin.github.io/pyarallel/getting-started/choosing-an-api/index.md).
+Install pyarallel (Python 3.12+, zero runtime dependencies):
 
-## The Function: `parallel_map`
+```
+pip install pyarallel
+```
 
-The simplest way to parallelize work:
+This page starts with a 5-second runnable example, then adds the production policies you actually need when calling real APIs. For the full decision map, see [Which API & Policy Should I Use?](https://oneryalcin.github.io/pyarallel/getting-started/choosing-an-api/index.md).
+
+## 1. Run Your First Parallel Map (Copy-Paste Runnable)
+
+```
+import time
+from pyarallel import parallel_map
+
+def fetch_item(item_id: int) -> str:
+    time.sleep(0.05)  # simulate I/O latency
+    return f"item-{item_id}"
+
+result = parallel_map(fetch_item, range(10), workers=4)
+print(result.values())  # ['item-0', 'item-1', ..., 'item-9'] in input order
+```
+
+`parallel_map` accepts **any iterable** — lists, generators, ranges, sets — and consumes it lazily without materializing it into memory first.
+
+## 2. Add Pacing, Retry, and Resume (Step by Step)
+
+For a quick pace cap, pass a plain number (`rate_limit=10` for 10 calls/second):
 
 ```
 from pyarallel import parallel_map
 
-def fetch_url(url):
-    import requests
-    response = requests.get(url, timeout=30)
-    response.raise_for_status()
-    return response.json()
-
-urls = ["https://api.example.com/1", "https://api.example.com/2"]
-results = parallel_map(fetch_url, urls, workers=4)
-
-for item in results:
-    print(item)
+result = parallel_map(fetch_item, range(50), workers=4, rate_limit=10)
 ```
 
-`parallel_map` accepts **any iterable** — lists, generators, ranges, sets:
+When calling a real HTTP API (using whichever HTTP client you already have, such as `requests` or `httpx` — neither is required by pyarallel), share one `Limiter` per API key and pair it with `Retry.for_http()`. When any worker receives `429 Retry-After` (numeric seconds or HTTP-date), the shared limiter pauses the **entire pool** so workers don't stampede the quota:
 
 ```
-# All of these work
-parallel_map(process, [1, 2, 3], workers=4)
-parallel_map(process, range(100), workers=4)
-parallel_map(process, (x for x in data), workers=4)
-```
+import requests  # optional — bring your own HTTP client
+from pyarallel import Limiter, RateLimit, Retry, parallel_map
 
-## The Decorator: `@parallel`
-
-For functions you use repeatedly. The function keeps its normal behavior — `.map()` is explicit:
-
-```
-from pyarallel import parallel
-
-@parallel(workers=4)
-def fetch(url):
-    response = requests.get(url, timeout=30)
-    response.raise_for_status()
-    return response.json()
-
-# Normal call — returns dict
-data = fetch("http://example.com")
-
-# Parallel call — returns ParallelResult
-results = fetch.map(["http://a.com", "http://b.com"])
-
-# Decorator args are defaults — any call can override them
-results = fetch.map(urls, workers=16, rate_limit=100)
-```
-
-It works on instance and static methods too (descriptor protocol), and the async twin `@async_parallel` follows the same pattern — see the [API reference](https://oneryalcin.github.io/pyarallel/api-reference/core/#parallel) for both. Plain `parallel_map(scraper.fetch, urls)` with a bound method also just works.
-
-## Add the production policies
-
-When several calls spend one API key's budget, share a `Limiter`. `Retry.for_http()` understands both forms of `Retry-After`; a throttled response pauses that shared limiter, so the whole pool slows down together:
-
-```
-from pyarallel import Limiter, RateLimit, Retry
+def call_api(item_id: int) -> dict:
+    r = requests.get(f"https://api.example.com/items/{item_id}", timeout=10)
+    r.raise_for_status()
+    return r.json()
 
 limiter = Limiter(RateLimit(100, "minute"))
 
 result = parallel_map(
-    call_api, ids,
+    call_api,
+    range(500),
     workers=10,
     rate_limit=limiter,
-    retry=Retry.for_http(on=(HttpError,), attempts=4),
+    retry=Retry.for_http(on=(requests.HTTPError,), attempts=4),
     checkpoint="api-job.ckpt",
     checkpoint_version="request-shape-v1",
     max_errors=20,
 )
 ```
 
-Rerun the same call after a crash: completed items load from the checkpoint. Bump `checkpoint_version` when the request, model, prompt, or output contract changes. See [Shared Rate Limits](https://oneryalcin.github.io/pyarallel/user-guide/advanced-features/#shared-rate-limits-and-burst) and [Checkpoint / Resume](https://oneryalcin.github.io/pyarallel/user-guide/advanced-features/#checkpoint-resume) for the precise contracts.
+Rerun the same call after a crash: committed items load from the checkpoint. Bump `checkpoint_version` when the request, model, prompt, or output contract changes. See [Rate Limiting & Concurrency](https://oneryalcin.github.io/pyarallel/user-guide/rate-limiting-and-concurrency/index.md) and [Checkpointing & Resume](https://oneryalcin.github.io/pyarallel/user-guide/checkpointing/index.md).
 
-## Error Handling
+## 3. Handle Results & Partial Failures Honestly
 
-Errors are never silently lost. `ParallelResult` gives you structured access:
+`ParallelResult` never hides failures or truncated runs:
+
+- `result.status` is a `RunStatus`: `COMPLETED`, `TIMED_OUT`, `ABORTED`, or `CANCELLED`.
+- `result.values()` returns all values in input order when `result.ok` is `True`, and raises `TimeoutError` / `Aborted` / `Cancelled` on truncated runs or `ExceptionGroup` on item failures.
+- `result.ok_values()` is your explicit opt-in to partial results.
 
 ```
-result = parallel_map(process, items, workers=4)
+from pyarallel import parallel_map
+
+def process(x: int) -> int:
+    if x == 3:
+        raise ValueError("bad input")
+    return x * 10
+
+result = parallel_map(process, range(5), workers=4)
 
 if result.ok:
-    # All succeeded
-    for value in result:
-        print(value)
+    values = result.values()
 else:
-    # Some failed — inspect both
-    print(f"{len(result.successes())} succeeded")
-    print(f"{len(result.failures())} failed")
-
+    print(f"status={result.status.value}, ok={len(result.ok_values())}, failed={len(result.failures())}")
     for idx, exc in result.failures():
         print(f"  Item {idx}: {exc}")
-
-    # Or raise all errors at once
-    result.raise_on_failure()  # ExceptionGroup
+    # Or fail loudly with all errors at once:
+    # result.raise_on_failure()  # ExceptionGroup
 ```
 
-## Async uses the same policies
+## 4. Optional: The `@parallel` Decorator
 
-Mirror API for async functions:
+When you own a function and want its parallel defaults declared next to it, use `@parallel`. Ordinary calls stay untouched — `.map()` and `.stream()` opt into parallelism:
 
 ```
+import requests
+from pyarallel import parallel
+
+@parallel(workers=4)
+def fetch(url: str) -> dict:
+    response = requests.get(url, timeout=30)
+    response.raise_for_status()
+    return response.json()
+
+# Ordinary call — returns dict
+one = fetch("https://api.example.com/1")
+
+# Parallel call — returns ParallelResult
+results = fetch.map(["https://api.example.com/1", "https://api.example.com/2"])
+
+# Override defaults per call (rate_limit=100 means 100 req/s)
+fast = fetch.map(["https://api.example.com/1"], workers=16, rate_limit=100)
+```
+
+Works on instance and static methods too, and `@async_parallel` mirrors the same pattern for `async def` functions.
+
+## 5. Async Uses the Exact Same Policies
+
+```
+import httpx
 from pyarallel import Retry, async_parallel_map
 
-async with httpx.AsyncClient(timeout=30) as client:
-    async def fetch(url):
-        response = await client.get(url)
-        response.raise_for_status()
-        return response.json()
+async def run(urls: list[str]) -> list[dict]:
+    async with httpx.AsyncClient(timeout=30) as client:
+        async def fetch(url: str) -> dict:
+            response = await client.get(url)
+            response.raise_for_status()
+            return response.json()
 
-    results = await async_parallel_map(
-        fetch,
-        urls,
-        concurrency=10,
-        retry=Retry.for_http(on=(httpx.HTTPStatusError,)),
-    )
+        result = await async_parallel_map(
+            fetch,
+            urls,
+            concurrency=10,
+            retry=Retry.for_http(on=(httpx.HTTPStatusError,)),
+        )
+        return result.values()
 ```
 
-Create one client outside the item function so calls reuse its connection pool. The context manager closes it even if the run raises.
+Create one client outside the item function so tasks reuse its connection pool.
 
 ## Next Steps
 
-- [Which API Should I Use?](https://oneryalcin.github.io/pyarallel/getting-started/choosing-an-api/index.md) — one decision tree for the whole surface
+- [Which API & Policy Should I Use?](https://oneryalcin.github.io/pyarallel/getting-started/choosing-an-api/index.md) — decision tables for APIs, limiters, retries, breakers, and stop controls
 - [Production API Job](https://github.com/oneryalcin/pyarallel/blob/main/examples/07_production_api_job.py) — runnable end-to-end template
-- [Advanced Features](https://oneryalcin.github.io/pyarallel/user-guide/advanced-features/index.md) — resume, stop, timeouts, admission, methods
-- [Best Practices](https://oneryalcin.github.io/pyarallel/user-guide/best-practices/index.md) — executors and operational patterns
-- [Testing](https://oneryalcin.github.io/pyarallel/user-guide/testing/index.md) — deterministic tests without sleeps or real HTTP
+- [Rate Limiting & Concurrency](https://oneryalcin.github.io/pyarallel/user-guide/rate-limiting-and-concurrency/index.md) — shared quotas, adaptive pacing, SQLite backend, `KeyedLimiter`, `Bulkhead`
+- [Retries, Circuit Breakers & Deferral](https://oneryalcin.github.io/pyarallel/user-guide/retries-breakers-and-deferral/index.md) — `Retry.for_http`, `KeyedBreaker`, `Defer`
+- [Stopping, Timeouts & Run Context](https://oneryalcin.github.io/pyarallel/user-guide/stopping-and-run-context/index.md) — `stop_on`, `StopToken`, `drain`, `interrupt="stop"`, `current_run()`
+- [Checkpointing & Resume](https://oneryalcin.github.io/pyarallel/user-guide/checkpointing/index.md) — SQLite resume, keys, versioning, and crash boundaries
+- [Testing](https://oneryalcin.github.io/pyarallel/user-guide/testing/index.md) — `sequential=True` and deterministic `FakeClock` tests
 - [API Reference](https://oneryalcin.github.io/pyarallel/api-reference/core/index.md) — full parameter docs

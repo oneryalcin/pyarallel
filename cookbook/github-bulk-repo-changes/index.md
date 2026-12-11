@@ -61,7 +61,7 @@ result = parallel_map(
     # recipe keeps its header-aware predicate. for_http covers APIs
     # where status is the whole signal.
     checkpoint="codeowners.ckpt",
-    checkpoint_key=lambda name: name,   # resume by repo — never re-mutate a done one
+    checkpoint_key=lambda name: name,   # skip durably completed repos on rerun
     max_errors=25,                      # the kill-switch: abort the migration if it goes wrong
 )
 
@@ -70,6 +70,8 @@ for idx, name in result.successes():
 for idx, exc in result.failures():
     print(f"needs attention: {repos[idx]} — {exc}")
 ```
+
+`create_file` is not an exactly-once operation. A hard kill after GitHub accepts the write but before SQLite commits can replay that boundary call; make the worker reconcile an existing file or use a remote idempotency mechanism when repetition is unsafe.
 
 Why each policy earns its place:
 

@@ -14,7 +14,7 @@ The three usual causes, in order of likelihood:
 
 1. **Burst spikes into a windowed quota.** `burst=20` can put 20 requests into the same server-side second even when your average is fine. Servers meter in windows, not token buckets — keep burst small and leave ~10% headroom under the documented quota.
 
-1. **You're not alone on the key.** Dashboards, cron jobs, and colleagues share quotas. The limiter can only pace what goes through it — budget for the traffic it can't see.
+1. **You're not alone on the key.** Dashboards, cron jobs, and colleagues share quotas. Enable `Limiter(..., adaptive=True)` so pyarallel cuts its rate automatically on 429/503 responses and climbs back smoothly, or share one quota across OS processes with `SqliteLimiterBackend` (or a custom `LimiterBackend`).
 
 ## "The job looks hung"
 
@@ -47,7 +47,7 @@ By design. `values()` answers "give me **the** results" and refuses to hand back
 ```
 result = parallel_map(fetch, items, timeout=600, max_errors=25)
 
-if result.status is RunStatus.COMPLETED and result.ok:
+if result.ok:
     rows = result.values()
 else:
     rows = result.ok_values()        # explicit: partial results
@@ -56,7 +56,15 @@ else:
 
 ## "The run TIMED_OUT but my function is still running"
 
-Python threads cannot be killed. When the wall-clock `timeout=` hits, pyarallel stops admitting work and returns honestly — but sync work already *inside* a worker runs to completion in the background. If that matters (side effects, spend), either put timeouts inside the function, or use the async API where `task_timeout=` genuinely cancels the task at its next await point.
+Python threads cannot be killed. When the wall-clock `timeout=` hits, pyarallel stops admitting work and returns honestly — but sync work already *inside* a worker runs to completion in the background. If that matters (side effects, spend):
+
+- Pass `drain=30.0` to give already-running items a bounded window to finish and commit to the checkpoint before returning.
+- Check `current_run().stopped` inside multi-step sync tasks so they exit cooperatively.
+- Put timeouts on your HTTP/DB calls, or use the async API where `task_timeout=` cancels the task at its next `await`.
+
+## "My parallel logs are interleaved / unreadable"
+
+Buffer per-item log lines inside the task and print whole blocks from `on_result=` on the driver thread — see [Keep Logs from Parallel Tasks Readable](https://oneryalcin.github.io/pyarallel/cookbook/readable-parallel-logs/index.md).
 
 ## Still stuck?
 

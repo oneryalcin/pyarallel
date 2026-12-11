@@ -1,55 +1,84 @@
-# Bulk Secrets Rotation Without Double-Rotating
+# Bulk Secrets Rotation Requires Remote Idempotency
 
-Security mandates rotating every service credential in Vault (or a secrets manager). Unlike most fan-out jobs, this one has a **correctness** requirement that plain parallelism gets wrong: rotation is *not idempotent*. Rotate the same secret twice mid-flight and you invalidate the copy a running service just picked up — an outage you caused. So a crash at secret 4,000 of 10,000 must resume at 4,000 and **never** re-rotate the 3,999 already done. Vault also rate-limits (HTTP 429), and a cascade of rotation failures should stop the job before it takes services down.
+Secrets rotation is a useful boundary case because it is **not idempotent**. Rotating the same credential twice can invalidate the value a service just loaded.
+
+A local checkpoint cannot by itself guarantee that this never happens. The process can die in this gap:
 
 ```
-import hvac
-from hvac.exceptions import RateLimitExceeded, InternalServerError
-from pyarallel import parallel_map, Limiter, RateLimit, Retry
+remote rotation succeeds
+        ↓
+process is SIGKILLed
+        ↓
+local checkpoint receipt is never committed
+```
 
-client = hvac.Client(url=VAULT_ADDR, token=VAULT_TOKEN)
+After restart, the caller cannot infer from SQLite whether that remote mutation happened. For this workload, safety must come from a remote idempotency key, compare-and-set protocol, or transactional workflow. The checkpoint then avoids unnecessary calls; it is not the exactly-once mechanism.
 
-def rotate(secret_path):
-    # Generate a new credential and write it atomically.
-    new_value = generate_credential()
-    client.secrets.kv.v2.create_or_update_secret(
-        path=secret_path, secret={"value": new_value}
-    )
-    notify_consumers(secret_path)   # tell services to reload
-    return secret_path
+The following pattern assumes your rotation service or internal gateway supports an `Idempotency-Key` and retains the result for the lifetime of the campaign:
 
-secret_paths = list_secrets_to_rotate()   # thousands
+```
+from dataclasses import dataclass
 
-result = parallel_map(
-    rotate, secret_paths,
-    workers=6,
-    rate_limit=Limiter(RateLimit(100, "minute")),
-    # hvac raises RateLimitExceeded for HTTP 429 (a VaultError subclass).
-    # It does NOT expose the response headers, so Retry-After can't be read
-    # from the exception — exponential backoff is the honest fallback.
-    retry=Retry(
-        attempts=4,
-        backoff=2.0,
-        on=(RateLimitExceeded, InternalServerError),
-    ),
-    checkpoint="rotation.ckpt",
-    checkpoint_key=lambda p: p,     # the whole point: never rotate a path twice
-    max_errors=10,                  # rotation failures cascade — abort fast
+import httpx
+from pyarallel import Limiter, RateLimit, Retry, parallel_map
+
+client = httpx.Client(
+    base_url=ROTATION_API,
+    headers={"Authorization": f"Bearer {TOKEN}"},
+    timeout=30,
 )
 
-print(f"rotated {len(result.successes())} secrets")
 
-# The typed partial results turn "which of my 10k secrets is now in a
-# half-rotated state?" from a 3 a.m. nightmare into a list. failures()
-# yields (index, exception) — index back into the input to name the secret.
-for idx, exc in result.failures():
-    alert_oncall(f"secret {secret_paths[idx]} may be half-rotated: {exc}")
+@dataclass(frozen=True)
+class Rotation:
+    path: str
+    operation_id: str
+
+
+def rotate(task: Rotation) -> dict:
+    response = client.post(
+        f"/rotate/{task.path}",
+        headers={"Idempotency-Key": task.operation_id},
+    )
+    response.raise_for_status()
+    return response.json()
+
+
+campaign = "rotation-2026-q3"
+tasks = [
+    Rotation(path=path, operation_id=f"{campaign}:{path}")
+    for path in secret_paths
+]
+
+result = parallel_map(
+    rotate,
+    tasks,
+    workers=6,
+    window_size=6,
+    rate_limit=Limiter(RateLimit(100, "minute")),
+    retry=Retry.for_http(
+        attempts=4,
+        backoff=2.0,
+        on=(httpx.HTTPStatusError, httpx.TransportError),
+        statuses={429, 500, 502, 503, 504},
+    ),
+    checkpoint="rotation.ckpt",
+    checkpoint_key=lambda task: task.operation_id,
+    checkpoint_version=campaign,
+    max_errors=10,
+)
+
+for item in result.item_results():
+    if not item.ok:
+        alert_oncall(f"rotation {item.key} failed: {item.error}")
 ```
 
-Why this is a pyarallel job and not a `ThreadPoolExecutor` job:
+Why both mechanisms exist:
 
-- **`checkpoint_key=lambda p: p`** — this isn't a performance nicety, it's the correctness guarantee. Identity-keyed resume means a re-run after a crash skips every already-rotated secret. Positional resume would break the instant the input list changed order between runs.
-- **`max_errors=10`** — rotations that fail can cascade into outages. Stopping after ten failures and returning partial results is the safe default; grinding through is not.
-- **`result.failures()` with typed errors** — after a partial run you need to know *exactly* which secrets are in an ambiguous state, not just that "some failed." The structured result is that list.
+- **Remote idempotency key** — if the rotation succeeded but the caller died before recording it, the repeated request returns the original operation's result instead of rotating again. This is the correctness guarantee.
+- **`checkpoint_key=operation_id`** — rows already committed locally never contact the service on rerun. This saves quota and time.
+- **Stable campaign ID** — retries and restarts must reuse the same operation ID. Generating a fresh UUID inside `rotate()` would defeat idempotency.
+- **`window_size=6`** — bounds the remote-success/local-commit ambiguity to a small admission window.
+- **`max_errors=10`** — stops admitting new rotations when failures indicate a systemic outage.
 
-The same shape covers any non-idempotent bulk mutation under a rate limit: rotating cloud IAM keys, cycling API tokens across a fleet, re-issuing certificates (where a repeat can burn a quota), migrating records where a double-write corrupts state.
+If the target service has no idempotency key or safe compare-and-set operation, do not present `checkpoint=` as exactly-once protection. Put an idempotent gateway in front of the mutation or use a durable workflow system that can reconcile operation state. Pyarallel can coordinate the fan-out, but it cannot create a distributed transaction with an arbitrary remote API.

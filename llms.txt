@@ -1,15 +1,25 @@
 # Pyarallel
 
-pyarallel is a zero-dependency Python library for fanning out one function over many inputs against rate-limited services — parallel map with token-bucket rate limiting, retry with server-driven (Retry-After) backoff, SQLite checkpoint/resume, early abort, and constant-memory streaming, for sync and async.
+pyarallel is a zero-dependency Python library for fanning out one function over many inputs against rate-limited services — parallel map with token-bucket & adaptive rate limiting, per-key limiting and bulkheads, retry with server-driven (Retry-After) backoff, per-target circuit breaking, task deferral, SQLite checkpoint/resume, cooperative stop with bounded drain, run context, and constant-memory streaming, for sync and async.
 
 
 ## Getting Started
 
 - [Home](https://oneryalcin.github.io/pyarallel/index.md): Overview and the fan-out niche
 - [Quick Start](https://oneryalcin.github.io/pyarallel/getting-started/quickstart/index.md): Quick start
-- [Which API Should I Use?](https://oneryalcin.github.io/pyarallel/getting-started/choosing-an-api/index.md): Choose collected, streaming, sync, or async
+- [Which API & Policy Should I Use?](https://oneryalcin.github.io/pyarallel/getting-started/choosing-an-api/index.md): Choose APIs and policies
 - [Comparison](https://oneryalcin.github.io/pyarallel/getting-started/comparison/index.md): When to use pyarallel vs alternatives
-- [Troubleshooting](https://oneryalcin.github.io/pyarallel/user-guide/troubleshooting/index.md): Diagnose common failures
+
+## User Guide
+
+- [Best Practices](https://oneryalcin.github.io/pyarallel/user-guide/best-practices/index.md)
+- [Checkpointing & Resume](https://oneryalcin.github.io/pyarallel/user-guide/checkpointing/index.md)
+- [Rate Limiting & Concurrency](https://oneryalcin.github.io/pyarallel/user-guide/rate-limiting-and-concurrency/index.md)
+- [Retries, Circuit Breakers & Deferral](https://oneryalcin.github.io/pyarallel/user-guide/retries-breakers-and-deferral/index.md)
+- [Stopping, Timeouts & Run Context](https://oneryalcin.github.io/pyarallel/user-guide/stopping-and-run-context/index.md)
+- [Streaming & Executors](https://oneryalcin.github.io/pyarallel/user-guide/streaming/index.md)
+- [Testing](https://oneryalcin.github.io/pyarallel/user-guide/testing/index.md)
+- [Troubleshooting](https://oneryalcin.github.io/pyarallel/user-guide/troubleshooting/index.md)
 
 ## Cookbook
 
@@ -22,6 +32,7 @@ pyarallel is a zero-dependency Python library for fanning out one function over 
 - [Bulk GitHub Repo Changes](https://oneryalcin.github.io/pyarallel/cookbook/github-bulk-repo-changes/index.md)
 - [Batch LLM Calls](https://oneryalcin.github.io/pyarallel/cookbook/llm-batch-calls/index.md)
 - [NCBI / Entrez Batch](https://oneryalcin.github.io/pyarallel/cookbook/ncbi-entrez-batch/index.md)
+- [Keep Logs from Parallel Tasks Readable](https://oneryalcin.github.io/pyarallel/cookbook/readable-parallel-logs/index.md)
 - [Secrets Rotation](https://oneryalcin.github.io/pyarallel/cookbook/secrets-rotation/index.md)
 - [Streaming ETL](https://oneryalcin.github.io/pyarallel/cookbook/streaming-etl/index.md)
 - [Web Scraping](https://oneryalcin.github.io/pyarallel/cookbook/web-scraping/index.md)
@@ -29,10 +40,7 @@ pyarallel is a zero-dependency Python library for fanning out one function over 
 ## Reference
 
 - [Async](https://oneryalcin.github.io/pyarallel/api-reference/async/index.md)
-- [Core](https://oneryalcin.github.io/pyarallel/api-reference/core/index.md)
-- [Rate Limiting](https://oneryalcin.github.io/pyarallel/api-reference/rate-limiting/index.md)
-- [Advanced Features](https://oneryalcin.github.io/pyarallel/user-guide/advanced-features/index.md)
-- [Best Practices](https://oneryalcin.github.io/pyarallel/user-guide/best-practices/index.md)
-- [Testing](https://oneryalcin.github.io/pyarallel/user-guide/testing/index.md)
-- [Troubleshooting](https://oneryalcin.github.io/pyarallel/user-guide/troubleshooting/index.md)
+- [Control, Context & Testing](https://oneryalcin.github.io/pyarallel/api-reference/control-and-testing/index.md)
+- [Core (Sync)](https://oneryalcin.github.io/pyarallel/api-reference/core/index.md)
+- [Rate Limiting & Policies](https://oneryalcin.github.io/pyarallel/api-reference/rate-limiting/index.md)
 

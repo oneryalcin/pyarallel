@@ -19,7 +19,8 @@ The through-line for most of these: they're jobs where **repeating work is expen
 
 - [**Bulk GitHub Repo Changes**](https://oneryalcin.github.io/pyarallel/cookbook/github-bulk-repo-changes/index.md) — apply one change across a whole org without tripping abuse detection; resume, and a migration kill-switch.
 - [**Bulk Docker Registry Cleanup**](https://oneryalcin.github.io/pyarallel/cookbook/docker-registry-cleanup/index.md) — delete thousands of image tags without a 429 storm; resumable.
-- [**Bulk Secrets Rotation**](https://oneryalcin.github.io/pyarallel/cookbook/secrets-rotation/index.md) — rotate thousands of credentials with identity-keyed resume so a crash never rotates the same secret twice.
+- [**Bulk Secrets Rotation**](https://oneryalcin.github.io/pyarallel/cookbook/secrets-rotation/index.md) — coordinate thousands of rotations when the remote operation supports idempotency; understand why a local checkpoint alone cannot promise exactly-once mutation.
+- [**Keep Logs from Parallel Tasks Readable**](https://oneryalcin.github.io/pyarallel/cookbook/readable-parallel-logs/index.md) — buffer per-item logs in the task and print whole blocks from `on_result=` on the driver thread without locks or global stream hijacking.
 
 ## Data & science
 

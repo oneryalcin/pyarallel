@@ -83,14 +83,14 @@ results = parallel_map(call_api, ids, workers=4,
                        rate_limit=RateLimit(90, "minute"))
 ```
 
-### One Limiter per API Key
+### One Limiter per API Key and Process
 
-A `RateLimit` passed directly creates a fresh private limiter each call — two concurrent maps would each assume they own the full quota. Whenever two calls spend the same budget, share a `Limiter`:
+A `RateLimit` passed directly creates a fresh private limiter each call — two concurrent maps would each assume they own the full quota. Whenever two calls in the same process spend the same budget, share a `Limiter`:
 
 ```
 from pyarallel import Limiter, RateLimit
 
-OPENAI_LIMITER = Limiter(RateLimit(450, "minute"))  # one per API key
+OPENAI_LIMITER = Limiter(RateLimit(450, "minute"))  # key budget, this process
 
 # every job against this key, sync or async, passes the same instance
 parallel_map(embed, texts, rate_limit=OPENAI_LIMITER)
@@ -102,7 +102,7 @@ parallel_map(embed, texts, rate_limit=OPENAI_LIMITER)
 
 ## Memory: Collected vs Streaming
 
-In-flight work is bounded by default on every API (the [admission window](https://oneryalcin.github.io/pyarallel/user-guide/advanced-features/#the-admission-window)), so the memory decision is really one question: do the *results* fit in memory? A collected map's result list grows to the input size — that is what "collected" means. When results should not accumulate at all (ETL to a DB, 10M+ rows), use `parallel_iter` and consume as you go. On memory-constrained environments (K8s pods, Lambda), that choice is the one that prevents OOM kills.
+In-flight work is bounded by default on every API (the [admission window](https://oneryalcin.github.io/pyarallel/user-guide/streaming/#the-bounded-admission-window-window_size)), so the memory decision is really one question: do the *results* fit in memory? A collected map's result list grows to the input size — that is what "collected" means. When results should not accumulate at all (ETL to a DB, 10M+ rows), use `parallel_iter` and consume as you go. On memory-constrained environments (K8s pods, Lambda), that choice is the one that prevents OOM kills.
 
 ## Error Handling Patterns
 
@@ -136,11 +136,11 @@ if not result.ok:
 
 ### Built-in Retry vs Tenacity
 
-Reach for the built-in `Retry` first — it owns the concurrency layer, which is what makes 429 + `Retry-After` handling actually work: the server-mandated wait pauses the *shared limiter*, slowing the whole pool instead of one task. See [Retry](https://oneryalcin.github.io/pyarallel/user-guide/advanced-features/#retry) and [server-driven backoff](https://oneryalcin.github.io/pyarallel/user-guide/advanced-features/#server-driven-backoff-429-retry-after) in the feature guide.
+Reach for the built-in `Retry` first — it owns the concurrency layer, which is what makes 429 + `Retry-After` handling actually work: the server-mandated wait pauses the *shared limiter*, slowing the whole pool instead of one task. See [Retries, Circuit Breakers & Deferral](https://oneryalcin.github.io/pyarallel/user-guide/retries-breakers-and-deferral/index.md) for `Retry.for_http()`, `KeyedBreaker`, and `Defer`.
 
 ### Composing with Tenacity
 
-For complex retry strategies (circuit breakers, custom stop conditions), use tenacity inside your function:
+Pyarallel already includes built-in per-target circuit breaking (`KeyedBreaker`) and immediate fatal-error stops (`stop_on=`). If you still need a specialized `tenacity` retry strategy (for example, custom retry-on-result predicates), it composes cleanly inside your worker function:
 
 ```
 from tenacity import retry, stop_after_attempt, wait_exponential
@@ -172,10 +172,12 @@ results = parallel_map(fetch, users, checkpoint="run.ckpt",
 
 - Delete the file when you *want* a full recompute (a config change hidden inside a captured client object). Plain captured config — a changed default, closure value, or partial argument — is caught automatically and fails closed.
 - Checkpointing requires picklable items and results; an unpicklable result stops the run with `CheckpointError` rather than pretending.
+- Put the checkpoint on storage that survives the failure you care about. A local file cannot survive an ephemeral pod or destroyed VM.
+- A remote success can precede its local checkpoint commit. Use a provider idempotency key when replaying that boundary would be unsafe.
 
 ## Overnight Jobs: Pair max_errors with checkpoint
 
-The unattended-job failure mode is a dead API at 2 a.m.: without a guard, the job burns its whole quota failing. `max_errors` caps the cost, `checkpoint` preserves the successes, and the morning rerun resumes exactly where it stopped:
+The unattended-job failure mode is a dead API at 2 a.m.: without a guard, the job burns its whole quota failing. `max_errors` caps the cost, `checkpoint` preserves durable successes, and the morning rerun skips those checkpoint rows:
 
 ```
 result = parallel_map(fetch, users, workers=10,
@@ -213,7 +215,7 @@ The full playbook — retries without sleeping, manufacturing every `RunStatus`,
 
 1. **Match workers to workload** — too many workers waste resources on context switching
 1. **Use rate limiting for external APIs** — protects you and the service
-1. **Share one `Limiter` per API key** — separate specs per call each assume the full quota
+1. **Share one `Limiter` per API key within a process** — separate specs per call each assume the full quota
 1. **Prefer threads for I/O** — processes have serialization overhead
 1. **Check `result.ok` before iterating** — avoids surprise `ExceptionGroup` raises
 1. **Use `on_progress` for long jobs** — for unsized iterables `total` counts items admitted so far, not the final size; pass a sized input for a real total

@@ -16,7 +16,7 @@
         <link rel="prev" href="../async/">
       
       
-        <link rel="next" href="../../development/CONTRIBUTING/">
+        <link rel="next" href="../control-and-testing/">
       
       
         
@@ -27,7 +27,7 @@
     
     
       
-        <title>Rate Limiting - Pyarallel</title>
+        <title>Rate Limiting & Policies - Pyarallel</title>
       
     
     
@@ -76,7 +76,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#rate-limiting" class="md-skip">
+        <a href="#rate-limiting-policies-api" class="md-skip">
           Skip to content
         </a>
       
@@ -112,7 +112,7 @@
         <div class="md-header__topic" data-md-component="header-topic">
           <span class="md-ellipsis">
             
-              Rate Limiting
+              Rate Limiting & Policies
             
           </span>
         </div>
@@ -378,7 +378,7 @@
   <span class="md-ellipsis">
     
   
-    Which API Should I Use?
+    Which API & Policy Should I Use?
   
 
     
@@ -459,7 +459,7 @@
   <span class="md-ellipsis">
     
   
-    Cookbook
+    User Guide
   
 
     
@@ -472,6 +472,291 @@
         
         <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
           <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    User Guide
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/rate-limiting-and-concurrency/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Rate Limiting & Concurrency
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/retries-breakers-and-deferral/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Retries, Circuit Breakers & Deferral
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/stopping-and-run-context/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Stopping, Timeouts & Run Context
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/checkpointing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Checkpointing & Resume
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/streaming/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Streaming & Executors
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/testing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Testing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/best-practices/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Best Practices
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/troubleshooting/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Troubleshooting
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_4" >
+        
+          
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cookbook
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_4">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -740,6 +1025,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../../cookbook/readable-parallel-logs/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Keep Logs from Parallel Tasks Readable
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../cookbook/streaming-etl/" class="md-nav__link">
         
   
@@ -828,179 +1141,6 @@
       
   
   
-  
-  
-    
-    
-    
-    
-      
-        
-        
-      
-    
-    
-    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
-      
-        
-        
-          
-        
-        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_4" >
-        
-          
-          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="">
-            
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    User Guide
-  
-
-    
-  </span>
-  
-  
-
-            <span class="md-nav__icon md-icon"></span>
-          </label>
-        
-        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_4">
-            <span class="md-nav__icon md-icon"></span>
-            
-  
-    User Guide
-  
-
-          </label>
-          <ul class="md-nav__list" data-md-scrollfix>
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../user-guide/advanced-features/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Advanced Features
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../user-guide/best-practices/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Best Practices
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../user-guide/testing/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Testing
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../user-guide/troubleshooting/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Troubleshooting
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-          </ul>
-        </nav>
-      
-    </li>
-  
-
-    
-      
-      
-  
-  
     
   
   
@@ -1065,7 +1205,7 @@
   <span class="md-ellipsis">
     
   
-    Core
+    Core (Sync)
   
 
     
@@ -1130,7 +1270,7 @@
   <span class="md-ellipsis">
     
   
-    Rate Limiting
+    Rate Limiting & Policies
   
 
     
@@ -1148,7 +1288,7 @@
   <span class="md-ellipsis">
     
   
-    Rate Limiting
+    Rate Limiting & Policies
   
 
     
@@ -1174,10 +1314,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#basic-usage" class="md-nav__link">
+  <a href="#ratelimit" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Basic Usage
+        RateLimit
       
     </span>
   </a>
@@ -1185,38 +1325,54 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#sharing-one-budget-limiter" class="md-nav__link">
+  <a href="#limiter" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Sharing One Budget: Limiter
+        Limiter
       
     </span>
   </a>
-  
-    <nav class="md-nav" aria-label="Sharing One Budget: Limiter">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#server-mandated-holds-pause" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Server-Mandated Holds: pause()
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
         <li class="md-nav__item">
-  <a href="#how-it-works" class="md-nav__link">
+  <a href="#limiterbackend-sqlitelimiterbackend" class="md-nav__link">
     <span class="md-ellipsis">
       
-        How It Works
+        LimiterBackend &amp; SqliteLimiterBackend
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#keyedlimiter" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        KeyedLimiter
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#bulkhead" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Bulkhead
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#keyedbreaker" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        KeyedBreaker
       
     </span>
   </a>
@@ -1227,6 +1383,34 @@
   
 </nav>
       
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../control-and-testing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Control, Context & Testing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
     </li>
   
 
@@ -1666,10 +1850,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#basic-usage" class="md-nav__link">
+  <a href="#ratelimit" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Basic Usage
+        RateLimit
       
     </span>
   </a>
@@ -1677,38 +1861,54 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#sharing-one-budget-limiter" class="md-nav__link">
+  <a href="#limiter" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Sharing One Budget: Limiter
+        Limiter
       
     </span>
   </a>
-  
-    <nav class="md-nav" aria-label="Sharing One Budget: Limiter">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#server-mandated-holds-pause" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Server-Mandated Holds: pause()
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
         <li class="md-nav__item">
-  <a href="#how-it-works" class="md-nav__link">
+  <a href="#limiterbackend-sqlitelimiterbackend" class="md-nav__link">
     <span class="md-ellipsis">
       
-        How It Works
+        LimiterBackend &amp; SqliteLimiterBackend
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#keyedlimiter" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        KeyedLimiter
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#bulkhead" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Bulkhead
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#keyedbreaker" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        KeyedBreaker
       
     </span>
   </a>
@@ -1735,79 +1935,291 @@
   
 
 
-<h1 id="rate-limiting">Rate Limiting<a class="headerlink" href="#rate-limiting" title="Permanent link">&para;</a></h1>
-<p>Pyarallel separates rate limiting into a <strong>spec</strong> and a <strong>runtime</strong>:</p>
+<h1 id="rate-limiting-policies-api">Rate Limiting &amp; Policies API<a class="headerlink" href="#rate-limiting-policies-api" title="Permanent link">&para;</a></h1>
+<p>For conceptual guidance and "which limiter should I use?" decision tables, see <a href="../../user-guide/rate-limiting-and-concurrency/">Rate Limiting &amp; Concurrency</a> and <a href="../../user-guide/retries-breakers-and-deferral/">Retries, Circuit Breakers &amp; Deferral</a>.</p>
+<hr />
+<h2 id="ratelimit"><code>RateLimit</code><a class="headerlink" href="#ratelimit" title="Permanent link">&para;</a></h2>
+<!-- docs-check: skip -->
+<div class="highlight"><pre><span></span><code><span class="nd">@dataclass</span><span class="p">(</span><span class="n">frozen</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">RateLimit</span><span class="p">:</span>
+    <span class="n">count</span><span class="p">:</span> <span class="nb">float</span>
+    <span class="n">per</span><span class="p">:</span> <span class="n">Literal</span><span class="p">[</span><span class="s2">&quot;second&quot;</span><span class="p">,</span> <span class="s2">&quot;minute&quot;</span><span class="p">,</span> <span class="s2">&quot;hour&quot;</span><span class="p">]</span> <span class="o">=</span> <span class="s2">&quot;second&quot;</span>
+    <span class="n">burst</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">1</span>
+</code></pre></div>
+<p>Immutable rate specification (no runtime state).</p>
+<table>
+<thead>
+<tr>
+<th>Member</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>count</code></td>
+<td><code>float</code></td>
+<td>Requests allowed per <code>per</code> interval (<code>&gt; 0</code>)</td>
+</tr>
+<tr>
+<td><code>per</code></td>
+<td><code>"second" \| "minute" \| "hour"</code></td>
+<td>Time unit</td>
+</tr>
+<tr>
+<td><code>burst</code></td>
+<td><code>int</code></td>
+<td>Maximum token bucket capacity (<code>&gt;= 1</code>)</td>
+</tr>
+<tr>
+<td><code>.per_second</code></td>
+<td><code>float</code> (property)</td>
+<td>Normalized rate in requests/second</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="limiter"><code>Limiter</code><a class="headerlink" href="#limiter" title="Permanent link">&para;</a></h2>
+<!-- docs-check: skip -->
+<div class="highlight"><pre><span></span><code><span class="k">class</span><span class="w"> </span><span class="nc">Limiter</span><span class="p">:</span>
+    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span>
+        <span class="n">rate_limit</span><span class="p">:</span> <span class="n">RateLimit</span><span class="p">,</span>
+        <span class="o">*</span><span class="p">,</span>
+        <span class="n">adaptive</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
+        <span class="n">backend</span><span class="p">:</span> <span class="n">LimiterBackend</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">key</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">&quot;default&quot;</span><span class="p">,</span>
+        <span class="n">clock</span><span class="p">:</span> <span class="n">Clock</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span> <span class="o">...</span>
+</code></pre></div>
+<p>Thread-safe and asyncio-safe runtime pacing state shareable across multiple runs.</p>
+<table>
+<thead>
+<tr>
+<th>Member</th>
+<th>Signature / Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>adaptive</code></td>
+<td><code>bool = False</code></td>
+<td>Enable AIMD multiplicative decrease on throttle signals and smooth additive recovery</td>
+</tr>
+<tr>
+<td><code>backend</code></td>
+<td><code>LimiterBackend \| None = None</code></td>
+<td>Optional cross-process pacing backend (e.g. <code>SqliteLimiterBackend</code>)</td>
+</tr>
+<tr>
+<td><code>key</code></td>
+<td><code>str = "default"</code></td>
+<td>Logical quota key passed to <code>backend</code></td>
+</tr>
+<tr>
+<td><code>clock</code></td>
+<td><code>Clock \| None = None</code></td>
+<td>Optional virtual clock (<code>FakeClock</code>) for deterministic tests</td>
+</tr>
+<tr>
+<td><code>.rate</code></td>
+<td><code>float</code> (property)</td>
+<td>Current effective pace in requests/second</td>
+</tr>
+<tr>
+<td><code>.wait(timeout=None)</code></td>
+<td><code>(float \| None) -&gt; bool</code></td>
+<td>Block until a token is granted (<code>False</code> if <code>timeout</code> would be exceeded)</td>
+</tr>
+<tr>
+<td><code>.wait_async()</code></td>
+<td><code>async () -&gt; None</code></td>
+<td>Await until a token is granted</td>
+</tr>
+<tr>
+<td><code>.pause(seconds)</code></td>
+<td><code>(float) -&gt; None</code></td>
+<td>Pause all grants for <code>seconds</code> (called automatically on <code>Retry-After</code>)</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="limiterbackend-sqlitelimiterbackend"><code>LimiterBackend</code> &amp; <code>SqliteLimiterBackend</code><a class="headerlink" href="#limiterbackend-sqlitelimiterbackend" title="Permanent link">&para;</a></h2>
+<!-- docs-check: skip -->
+<div class="highlight"><pre><span></span><code><span class="k">class</span><span class="w"> </span><span class="nc">LimiterBackend</span><span class="p">(</span><span class="n">Protocol</span><span class="p">):</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">acquire</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">key</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">rate</span><span class="p">:</span> <span class="n">RateLimit</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">float</span><span class="p">:</span> <span class="o">...</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">pause</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">key</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">seconds</span><span class="p">:</span> <span class="nb">float</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span> <span class="o">...</span>
+</code></pre></div>
 <ul>
-<li><code>RateLimit(count, per, burst)</code> — the immutable spec. Passing it (or a plain
-  number) to an entry point creates a private limiter for that call.</li>
-<li><code>Limiter(rate_limit)</code> — the shareable runtime. Pass the same instance to
-  multiple calls and functions to draw from <strong>one budget</strong> — the right model
-  when a quota belongs to an API key rather than to a single operation.</li>
+<li><strong><code>acquire(key, rate) -&gt; float</code></strong>: atomically reserve a slot for <code>key</code> at <code>rate</code>; return <code>0.0</code> if immediately granted, or the number of seconds the caller must wait before retrying.</li>
+<li><strong><code>pause(key, seconds) -&gt; None</code></strong>: push the next-available timestamp for <code>key</code> forward by at least <code>seconds</code>.</li>
 </ul>
-<h2 id="basic-usage">Basic Usage<a class="headerlink" href="#basic-usage" title="Permanent link">&para;</a></h2>
-<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">pyarallel</span><span class="w"> </span><span class="kn">import</span> <span class="n">parallel_map</span><span class="p">,</span> <span class="n">RateLimit</span>
-
-<span class="n">results</span> <span class="o">=</span> <span class="n">parallel_map</span><span class="p">(</span><span class="n">call_api</span><span class="p">,</span> <span class="n">ids</span><span class="p">,</span> <span class="n">rate_limit</span><span class="o">=</span><span class="n">RateLimit</span><span class="p">(</span><span class="mi">100</span><span class="p">,</span> <span class="s2">&quot;minute&quot;</span><span class="p">))</span>
-<span class="n">results</span> <span class="o">=</span> <span class="n">parallel_map</span><span class="p">(</span><span class="n">fn</span><span class="p">,</span> <span class="n">items</span><span class="p">,</span> <span class="n">rate_limit</span><span class="o">=</span><span class="mi">10</span><span class="p">)</span>  <span class="c1"># shorthand: 10/second</span>
-
-<span class="c1"># burst: how many calls may fire immediately before the sustained rate</span>
-<span class="c1"># applies. Default 1 = smooth, even pacing (safest against secondary</span>
-<span class="c1"># per-second limits); raise it when the quota genuinely allows bursts.</span>
-<span class="n">results</span> <span class="o">=</span> <span class="n">parallel_map</span><span class="p">(</span><span class="n">call_api</span><span class="p">,</span> <span class="n">ids</span><span class="p">,</span>
-                       <span class="n">rate_limit</span><span class="o">=</span><span class="n">RateLimit</span><span class="p">(</span><span class="mi">100</span><span class="p">,</span> <span class="s2">&quot;minute&quot;</span><span class="p">,</span> <span class="n">burst</span><span class="o">=</span><span class="mi">20</span><span class="p">))</span>
+<!-- docs-check: skip -->
+<div class="highlight"><pre><span></span><code><span class="k">class</span><span class="w"> </span><span class="nc">SqliteLimiterBackend</span><span class="p">:</span>
+    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">path</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="n">Path</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">busy_timeout</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">10.0</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span> <span class="o">...</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">acquire</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">key</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">rate</span><span class="p">:</span> <span class="n">RateLimit</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">float</span><span class="p">:</span> <span class="o">...</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">pause</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">key</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">seconds</span><span class="p">:</span> <span class="nb">float</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span> <span class="o">...</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">close</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span> <span class="o">...</span>
 </code></pre></div>
-<p>The <code>RateLimit</code> parameter table lives in the
-<a href="../core/#ratelimit">core reference</a>.</p>
-<h2 id="sharing-one-budget-limiter">Sharing One Budget: <code>Limiter</code><a class="headerlink" href="#sharing-one-budget-limiter" title="Permanent link">&para;</a></h2>
-<p>Real quotas are per API key, not per call. A <code>RateLimit</code> passed directly
-creates a fresh limiter each call — two concurrent maps would each think
-they own the full quota. Share a <code>Limiter</code> instead:</p>
-<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">pyarallel</span><span class="w"> </span><span class="kn">import</span> <span class="n">Limiter</span><span class="p">,</span> <span class="n">RateLimit</span><span class="p">,</span> <span class="n">parallel_map</span>
-
-<span class="n">limiter</span> <span class="o">=</span> <span class="n">Limiter</span><span class="p">(</span><span class="n">RateLimit</span><span class="p">(</span><span class="mi">100</span><span class="p">,</span> <span class="s2">&quot;minute&quot;</span><span class="p">))</span>
-
-<span class="n">users</span>  <span class="o">=</span> <span class="n">parallel_map</span><span class="p">(</span><span class="n">fetch_user</span><span class="p">,</span>  <span class="n">user_ids</span><span class="p">,</span>  <span class="n">rate_limit</span><span class="o">=</span><span class="n">limiter</span><span class="p">)</span>
-<span class="n">orders</span> <span class="o">=</span> <span class="n">parallel_map</span><span class="p">(</span><span class="n">fetch_order</span><span class="p">,</span> <span class="n">order_ids</span><span class="p">,</span> <span class="n">rate_limit</span><span class="o">=</span><span class="n">limiter</span><span class="p">)</span>  <span class="c1"># same quota</span>
+<p>Zero-dependency SQLite GCRA backend (<code>BEGIN IMMEDIATE</code>, SQLite <code>unixepoch('subsec')</code> clock, <code>0o600</code> file permissions, fail-closed).</p>
+<hr />
+<h2 id="keyedlimiter"><code>KeyedLimiter</code><a class="headerlink" href="#keyedlimiter" title="Permanent link">&para;</a></h2>
+<!-- docs-check: skip -->
+<div class="highlight"><pre><span></span><code><span class="k">class</span><span class="w"> </span><span class="nc">KeyedLimiter</span><span class="p">:</span>
+    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span>
+        <span class="o">*</span><span class="p">,</span>
+        <span class="n">key</span><span class="p">:</span> <span class="n">Callable</span><span class="p">[[</span><span class="n">Any</span><span class="p">],</span> <span class="nb">str</span> <span class="o">|</span> <span class="nb">int</span> <span class="o">|</span> <span class="nb">bytes</span><span class="p">],</span>
+        <span class="n">rate</span><span class="p">:</span> <span class="n">RateLimit</span> <span class="o">|</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">max_in_flight</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">max_keys</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">10_000</span><span class="p">,</span>
+        <span class="n">backend</span><span class="p">:</span> <span class="n">LimiterBackend</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">clock</span><span class="p">:</span> <span class="n">Clock</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span> <span class="o">...</span>
 </code></pre></div>
-<p>One <code>Limiter</code> instance may be used from many threads <strong>and</strong> event loops at
-once — the same object works across <code>parallel_map</code> and <code>async_parallel_map</code>
-concurrently.</p>
-<h3 id="server-mandated-holds-pause">Server-Mandated Holds: <code>pause()</code><a class="headerlink" href="#server-mandated-holds-pause" title="Permanent link">&para;</a></h3>
-<p><code>Limiter.pause(seconds)</code> holds all slots until the deadline passes — including
-callers already sleeping toward a slot, who re-check on wake and honor the
-hold. You rarely call it yourself — <code>Retry(wait_from=...)</code> calls it
-automatically when a task hits a 429 (see <a href="../core/">Retry</a>), so one task's
-throttle signal slows the whole pool. Concurrent pauses don't stack; the
-furthest deadline wins. The pause also empties the bucket: traffic resumes
-with one call at the deadline and the rest at the refill pace, never a burst
-into a server that just said stop.</p>
-<h2 id="how-it-works">How It Works<a class="headerlink" href="#how-it-works" title="Permanent link">&para;</a></h2>
-<p>Rate limiting uses a <strong>token bucket</strong> with commit-at-grant acquisition:</p>
-<ol>
-<li>The bucket holds up to <code>burst</code> tokens and refills at the spec's rate</li>
-<li>A caller consumes a token only at the moment it is granted; a caller
-   that gives up while waiting (timeout, cancellation) consumes nothing —
-   abandoned waits never leak capacity</li>
-<li>Sleeping callers re-check shared state when they wake, so a <code>pause()</code>
-   issued mid-sleep is honored, never bypassed</li>
-<li>Refill is capped at <code>burst</code> — idle time never accumulates more than one
-   burst of credit</li>
-<li>Thread-safe and event-loop-safe — the lock is held only for bookkeeping,
-   never while sleeping. Waiters are not queued FIFO; under heavy contention
-   grant order is not guaranteed, only the aggregate rate</li>
-<li>With <code>retry=</code>, every retry attempt draws a fresh token — retries are API
-   calls too and never bypass the limiter (exception: <code>executor="process"</code>
-   workers can't share the parent's limiter, so their retries pace only by
-   backoff)</li>
-</ol>
-<p>Two implementation notes worth knowing: rate limiting applies at
-<strong>submission time</strong> for sync (items enter the pool at the controlled
-rate) and at <strong>execution time</strong> for async (tasks acquire the token
-inside the semaphore). Decorated functions take <code>rate_limit=</code> as a
-default and per-call override like every other option.</p>
-<p>For guidance — headroom below the documented limit, when to share a
-<code>Limiter</code>, burst discipline — see
-<a href="../../user-guide/best-practices/#rate-limiting">Best Practices</a>.</p>
+<p>Per-key rate and/or in-flight concurrency limiter with non-FIFO admission across keys and FIFO order within each key. At least one of <code>rate</code> or <code>max_in_flight</code> must be provided.</p>
+<table>
+<thead>
+<tr>
+<th>Member</th>
+<th>Signature / Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>key</code></td>
+<td><code>Callable[[Any], str \| int \| bytes]</code></td>
+<td>Extract the rate-limit key from each item</td>
+</tr>
+<tr>
+<td><code>rate</code></td>
+<td><code>RateLimit \| float \| None</code></td>
+<td>Default per-key rate spec (requests/second or <code>RateLimit</code>)</td>
+</tr>
+<tr>
+<td><code>max_in_flight</code></td>
+<td><code>int \| None</code></td>
+<td>Maximum concurrent in-flight items per key (in-process)</td>
+</tr>
+<tr>
+<td><code>max_keys</code></td>
+<td><code>int = 10_000</code></td>
+<td>LRU cap on tracked idle keys</td>
+</tr>
+<tr>
+<td><code>backend</code></td>
+<td><code>LimiterBackend \| None</code></td>
+<td>Optional cross-process spacing backend (in-flight count stays in-process)</td>
+</tr>
+<tr>
+<td><code>clock</code></td>
+<td><code>Clock \| None</code></td>
+<td>Optional virtual clock (<code>FakeClock</code>)</td>
+</tr>
+<tr>
+<td><code>.set_rate(key, rate)</code></td>
+<td><code>(KeyType, RateLimit \| float) -&gt; None</code></td>
+<td>Update a single key's rate live while a run is active</td>
+</tr>
+<tr>
+<td><code>.pause(key, seconds)</code></td>
+<td><code>(KeyType, float) -&gt; None</code></td>
+<td>Pause admission for a single key</td>
+</tr>
+<tr>
+<td><code>.in_flight(key)</code></td>
+<td><code>(KeyType) -&gt; int</code></td>
+<td>Current in-flight item count for <code>key</code></td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="bulkhead"><code>Bulkhead</code><a class="headerlink" href="#bulkhead" title="Permanent link">&para;</a></h2>
+<!-- docs-check: skip -->
+<div class="highlight"><pre><span></span><code><span class="k">class</span><span class="w"> </span><span class="nc">Bulkhead</span><span class="p">(</span><span class="n">KeyedLimiter</span><span class="p">):</span>
+    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">max_in_flight</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span> <span class="o">...</span>
+</code></pre></div>
+<p>Thin single-key wrapper over <code>KeyedLimiter</code> capping concurrent in-flight items across one or more <code>parallel_map</code> / <code>async_parallel_map</code> calls (passed via <code>rate_limit=bulkhead</code>).</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">pyarallel</span><span class="w"> </span><span class="kn">import</span> <span class="n">Bulkhead</span><span class="p">,</span> <span class="n">parallel_map</span>
+
+<span class="n">db_pool</span> <span class="o">=</span> <span class="n">Bulkhead</span><span class="p">(</span><span class="mi">8</span><span class="p">)</span>
+<span class="n">result</span> <span class="o">=</span> <span class="n">parallel_map</span><span class="p">(</span><span class="n">run_query</span><span class="p">,</span> <span class="n">queries</span><span class="p">,</span> <span class="n">workers</span><span class="o">=</span><span class="mi">16</span><span class="p">,</span> <span class="n">rate_limit</span><span class="o">=</span><span class="n">db_pool</span><span class="p">)</span>
+</code></pre></div>
+<hr />
+<h2 id="keyedbreaker"><code>KeyedBreaker</code><a class="headerlink" href="#keyedbreaker" title="Permanent link">&para;</a></h2>
+<!-- docs-check: skip -->
+<div class="highlight"><pre><span></span><code><span class="k">class</span><span class="w"> </span><span class="nc">KeyedBreaker</span><span class="p">:</span>
+    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span>
+        <span class="o">*</span><span class="p">,</span>
+        <span class="n">key</span><span class="p">:</span> <span class="n">Callable</span><span class="p">[[</span><span class="n">Any</span><span class="p">],</span> <span class="nb">str</span> <span class="o">|</span> <span class="nb">int</span> <span class="o">|</span> <span class="nb">bytes</span><span class="p">],</span>
+        <span class="n">trip_on</span><span class="p">:</span> <span class="n">Callable</span><span class="p">[[</span><span class="ne">Exception</span><span class="p">],</span> <span class="nb">bool</span><span class="p">],</span>
+        <span class="n">threshold</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">2</span><span class="p">,</span>
+        <span class="n">within</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">600.0</span><span class="p">,</span>
+        <span class="n">cooldown</span><span class="p">:</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="mf">3600.0</span><span class="p">,</span>
+        <span class="n">max_keys</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">10_000</span><span class="p">,</span>
+        <span class="n">clock</span><span class="p">:</span> <span class="n">Clock</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span> <span class="o">...</span>
+</code></pre></div>
+<p>Per-target refusal circuit breaker for <code>parallel_map</code>, <code>parallel_starmap</code>, <code>async_parallel_map</code>, <code>async_parallel_starmap</code>, and decorators (<code>executor="thread"</code> or <code>sequential=True</code> for sync).</p>
+<table>
+<thead>
+<tr>
+<th>Member</th>
+<th>Signature / Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>key</code></td>
+<td><code>Callable[[Any], str \| int \| bytes]</code></td>
+<td>Extract the target key from each item</td>
+</tr>
+<tr>
+<td><code>trip_on</code></td>
+<td><code>Callable[[Exception], bool]</code></td>
+<td>Predicate matching refusal errors (bypasses <code>Retry</code>)</td>
+</tr>
+<tr>
+<td><code>threshold</code></td>
+<td><code>int = 2</code></td>
+<td>Refusals required within <code>within</code> seconds to trip the key</td>
+</tr>
+<tr>
+<td><code>within</code></td>
+<td><code>float = 600.0</code></td>
+<td>Sliding window in seconds for counting refusals</td>
+</tr>
+<tr>
+<td><code>cooldown</code></td>
+<td><code>float \| None = 3600.0</code></td>
+<td>Seconds before admitting 1 half-open probe (<code>None</code> stays open until <code>.reset()</code>)</td>
+</tr>
+<tr>
+<td><code>max_keys</code></td>
+<td><code>int = 10_000</code></td>
+<td>LRU cap on tracked keys</td>
+</tr>
+<tr>
+<td><code>clock</code></td>
+<td><code>Clock \| None</code></td>
+<td>Optional virtual clock (<code>FakeClock</code>)</td>
+</tr>
+<tr>
+<td><code>.is_open(key)</code></td>
+<td><code>(KeyType) -&gt; bool</code></td>
+<td><code>True</code> if <code>key</code>'s circuit is currently open</td>
+</tr>
+<tr>
+<td><code>.reset(key=None)</code></td>
+<td><code>(KeyType \| None = None) -&gt; None</code></td>
+<td>Close circuit for <code>key</code> (or all keys when <code>key is None</code>)</td>
+</tr>
+</tbody>
+</table>
 
 
 

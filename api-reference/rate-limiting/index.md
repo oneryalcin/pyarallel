@@ -1,57 +1,160 @@
-# Rate Limiting
+# Rate Limiting & Policies API
 
-Pyarallel separates rate limiting into a **spec** and a **runtime**:
+For conceptual guidance and "which limiter should I use?" decision tables, see [Rate Limiting & Concurrency](https://oneryalcin.github.io/pyarallel/user-guide/rate-limiting-and-concurrency/index.md) and [Retries, Circuit Breakers & Deferral](https://oneryalcin.github.io/pyarallel/user-guide/retries-breakers-and-deferral/index.md).
 
-- `RateLimit(count, per, burst)` — the immutable spec. Passing it (or a plain number) to an entry point creates a private limiter for that call.
-- `Limiter(rate_limit)` — the shareable runtime. Pass the same instance to multiple calls and functions to draw from **one budget** — the right model when a quota belongs to an API key rather than to a single operation.
+______________________________________________________________________
 
-## Basic Usage
-
-```
-from pyarallel import parallel_map, RateLimit
-
-results = parallel_map(call_api, ids, rate_limit=RateLimit(100, "minute"))
-results = parallel_map(fn, items, rate_limit=10)  # shorthand: 10/second
-
-# burst: how many calls may fire immediately before the sustained rate
-# applies. Default 1 = smooth, even pacing (safest against secondary
-# per-second limits); raise it when the quota genuinely allows bursts.
-results = parallel_map(call_api, ids,
-                       rate_limit=RateLimit(100, "minute", burst=20))
-```
-
-The `RateLimit` parameter table lives in the [core reference](https://oneryalcin.github.io/pyarallel/api-reference/core/#ratelimit).
-
-## Sharing One Budget: `Limiter`
-
-Real quotas are per API key, not per call. A `RateLimit` passed directly creates a fresh limiter each call — two concurrent maps would each think they own the full quota. Share a `Limiter` instead:
+## `RateLimit`
 
 ```
-from pyarallel import Limiter, RateLimit, parallel_map
-
-limiter = Limiter(RateLimit(100, "minute"))
-
-users  = parallel_map(fetch_user,  user_ids,  rate_limit=limiter)
-orders = parallel_map(fetch_order, order_ids, rate_limit=limiter)  # same quota
+@dataclass(frozen=True)
+class RateLimit:
+    count: float
+    per: Literal["second", "minute", "hour"] = "second"
+    burst: int = 1
 ```
 
-One `Limiter` instance may be used from many threads **and** event loops at once — the same object works across `parallel_map` and `async_parallel_map` concurrently.
+Immutable rate specification (no runtime state).
 
-### Server-Mandated Holds: `pause()`
+| Member        | Type                             | Description                                 |
+| ------------- | -------------------------------- | ------------------------------------------- |
+| `count`       | `float`                          | Requests allowed per `per` interval (`> 0`) |
+| `per`         | `"second" \| "minute" \| "hour"` | Time unit                                   |
+| `burst`       | `int`                            | Maximum token bucket capacity (`>= 1`)      |
+| `.per_second` | `float` (property)               | Normalized rate in requests/second          |
 
-`Limiter.pause(seconds)` holds all slots until the deadline passes — including callers already sleeping toward a slot, who re-check on wake and honor the hold. You rarely call it yourself — `Retry(wait_from=...)` calls it automatically when a task hits a 429 (see [Retry](https://oneryalcin.github.io/pyarallel/api-reference/core/index.md)), so one task's throttle signal slows the whole pool. Concurrent pauses don't stack; the furthest deadline wins. The pause also empties the bucket: traffic resumes with one call at the deadline and the rest at the refill pace, never a burst into a server that just said stop.
+______________________________________________________________________
 
-## How It Works
+## `Limiter`
 
-Rate limiting uses a **token bucket** with commit-at-grant acquisition:
+```
+class Limiter:
+    def __init__(
+        self,
+        rate_limit: RateLimit,
+        *,
+        adaptive: bool = False,
+        backend: LimiterBackend | None = None,
+        key: str = "default",
+        clock: Clock | None = None,
+    ) -> None: ...
+```
 
-1. The bucket holds up to `burst` tokens and refills at the spec's rate
-1. A caller consumes a token only at the moment it is granted; a caller that gives up while waiting (timeout, cancellation) consumes nothing — abandoned waits never leak capacity
-1. Sleeping callers re-check shared state when they wake, so a `pause()` issued mid-sleep is honored, never bypassed
-1. Refill is capped at `burst` — idle time never accumulates more than one burst of credit
-1. Thread-safe and event-loop-safe — the lock is held only for bookkeeping, never while sleeping. Waiters are not queued FIFO; under heavy contention grant order is not guaranteed, only the aggregate rate
-1. With `retry=`, every retry attempt draws a fresh token — retries are API calls too and never bypass the limiter (exception: `executor="process"` workers can't share the parent's limiter, so their retries pace only by backoff)
+Thread-safe and asyncio-safe runtime pacing state shareable across multiple runs.
 
-Two implementation notes worth knowing: rate limiting applies at **submission time** for sync (items enter the pool at the controlled rate) and at **execution time** for async (tasks acquire the token inside the semaphore). Decorated functions take `rate_limit=` as a default and per-call override like every other option.
+| Member                | Signature / Type                | Description                                                                          |
+| --------------------- | ------------------------------- | ------------------------------------------------------------------------------------ |
+| `adaptive`            | `bool = False`                  | Enable AIMD multiplicative decrease on throttle signals and smooth additive recovery |
+| `backend`             | `LimiterBackend \| None = None` | Optional cross-process pacing backend (e.g. `SqliteLimiterBackend`)                  |
+| `key`                 | `str = "default"`               | Logical quota key passed to `backend`                                                |
+| `clock`               | `Clock \| None = None`          | Optional virtual clock (`FakeClock`) for deterministic tests                         |
+| `.rate`               | `float` (property)              | Current effective pace in requests/second                                            |
+| `.wait(timeout=None)` | `(float \| None) -> bool`       | Block until a token is granted (`False` if `timeout` would be exceeded)              |
+| `.wait_async()`       | `async () -> None`              | Await until a token is granted                                                       |
+| `.pause(seconds)`     | `(float) -> None`               | Pause all grants for `seconds` (called automatically on `Retry-After`)               |
 
-For guidance — headroom below the documented limit, when to share a `Limiter`, burst discipline — see [Best Practices](https://oneryalcin.github.io/pyarallel/user-guide/best-practices/#rate-limiting).
+______________________________________________________________________
+
+## `LimiterBackend` & `SqliteLimiterBackend`
+
+```
+class LimiterBackend(Protocol):
+    def acquire(self, key: str, rate: RateLimit) -> float: ...
+    def pause(self, key: str, seconds: float) -> None: ...
+```
+
+- **`acquire(key, rate) -> float`**: atomically reserve a slot for `key` at `rate`; return `0.0` if immediately granted, or the number of seconds the caller must wait before retrying.
+- **`pause(key, seconds) -> None`**: push the next-available timestamp for `key` forward by at least `seconds`.
+
+```
+class SqliteLimiterBackend:
+    def __init__(self, path: str | Path, *, busy_timeout: float = 10.0) -> None: ...
+    def acquire(self, key: str, rate: RateLimit) -> float: ...
+    def pause(self, key: str, seconds: float) -> None: ...
+    def close(self) -> None: ...
+```
+
+Zero-dependency SQLite GCRA backend (`BEGIN IMMEDIATE`, SQLite `unixepoch('subsec')` clock, `0o600` file permissions, fail-closed).
+
+______________________________________________________________________
+
+## `KeyedLimiter`
+
+```
+class KeyedLimiter:
+    def __init__(
+        self,
+        *,
+        key: Callable[[Any], str | int | bytes],
+        rate: RateLimit | float | None = None,
+        max_in_flight: int | None = None,
+        max_keys: int = 10_000,
+        backend: LimiterBackend | None = None,
+        clock: Clock | None = None,
+    ) -> None: ...
+```
+
+Per-key rate and/or in-flight concurrency limiter with non-FIFO admission across keys and FIFO order within each key. At least one of `rate` or `max_in_flight` must be provided.
+
+| Member                 | Signature / Type                        | Description                                                               |
+| ---------------------- | --------------------------------------- | ------------------------------------------------------------------------- |
+| `key`                  | `Callable[[Any], str \| int \| bytes]`  | Extract the rate-limit key from each item                                 |
+| `rate`                 | `RateLimit \| float \| None`            | Default per-key rate spec (requests/second or `RateLimit`)                |
+| `max_in_flight`        | `int \| None`                           | Maximum concurrent in-flight items per key (in-process)                   |
+| `max_keys`             | `int = 10_000`                          | LRU cap on tracked idle keys                                              |
+| `backend`              | `LimiterBackend \| None`                | Optional cross-process spacing backend (in-flight count stays in-process) |
+| `clock`                | `Clock \| None`                         | Optional virtual clock (`FakeClock`)                                      |
+| `.set_rate(key, rate)` | `(KeyType, RateLimit \| float) -> None` | Update a single key's rate live while a run is active                     |
+| `.pause(key, seconds)` | `(KeyType, float) -> None`              | Pause admission for a single key                                          |
+| `.in_flight(key)`      | `(KeyType) -> int`                      | Current in-flight item count for `key`                                    |
+
+______________________________________________________________________
+
+## `Bulkhead`
+
+```
+class Bulkhead(KeyedLimiter):
+    def __init__(self, max_in_flight: int) -> None: ...
+```
+
+Thin single-key wrapper over `KeyedLimiter` capping concurrent in-flight items across one or more `parallel_map` / `async_parallel_map` calls (passed via `rate_limit=bulkhead`).
+
+```
+from pyarallel import Bulkhead, parallel_map
+
+db_pool = Bulkhead(8)
+result = parallel_map(run_query, queries, workers=16, rate_limit=db_pool)
+```
+
+______________________________________________________________________
+
+## `KeyedBreaker`
+
+```
+class KeyedBreaker:
+    def __init__(
+        self,
+        *,
+        key: Callable[[Any], str | int | bytes],
+        trip_on: Callable[[Exception], bool],
+        threshold: int = 2,
+        within: float = 600.0,
+        cooldown: float | None = 3600.0,
+        max_keys: int = 10_000,
+        clock: Clock | None = None,
+    ) -> None: ...
+```
+
+Per-target refusal circuit breaker for `parallel_map`, `parallel_starmap`, `async_parallel_map`, `async_parallel_starmap`, and decorators (`executor="thread"` or `sequential=True` for sync).
+
+| Member             | Signature / Type                       | Description                                                                     |
+| ------------------ | -------------------------------------- | ------------------------------------------------------------------------------- |
+| `key`              | `Callable[[Any], str \| int \| bytes]` | Extract the target key from each item                                           |
+| `trip_on`          | `Callable[[Exception], bool]`          | Predicate matching refusal errors (bypasses `Retry`)                            |
+| `threshold`        | `int = 2`                              | Refusals required within `within` seconds to trip the key                       |
+| `within`           | `float = 600.0`                        | Sliding window in seconds for counting refusals                                 |
+| `cooldown`         | `float \| None = 3600.0`               | Seconds before admitting 1 half-open probe (`None` stays open until `.reset()`) |
+| `max_keys`         | `int = 10_000`                         | LRU cap on tracked keys                                                         |
+| `clock`            | `Clock \| None`                        | Optional virtual clock (`FakeClock`)                                            |
+| `.is_open(key)`    | `(KeyType) -> bool`                    | `True` if `key`'s circuit is currently open                                     |
+| `.reset(key=None)` | `(KeyType \| None = None) -> None`     | Close circuit for `key` (or all keys when `key is None`)                        |

@@ -13,10 +13,10 @@
         <link rel="canonical" href="https://oneryalcin.github.io/pyarallel/user-guide/troubleshooting/">
       
       
-        <link rel="prev" href="../testing/">
+        <link rel="prev" href="../best-practices/">
       
       
-        <link rel="next" href="../../api-reference/core/">
+        <link rel="next" href="../../cookbook/">
       
       
         
@@ -378,7 +378,7 @@
   <span class="md-ellipsis">
     
   
-    Which API Should I Use?
+    Which API & Policy Should I Use?
   
 
     
@@ -431,6 +431,437 @@
       
   
   
+    
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    User Guide
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    User Guide
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../rate-limiting-and-concurrency/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Rate Limiting & Concurrency
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../retries-breakers-and-deferral/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Retries, Circuit Breakers & Deferral
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../stopping-and-run-context/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Stopping, Timeouts & Run Context
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../checkpointing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Checkpointing & Resume
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../streaming/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Streaming & Executors
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../testing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Testing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../best-practices/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Best Practices
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Troubleshooting
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Troubleshooting
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#i-set-rate_limit-but-i-still-get-429s" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        "I set rate_limit but I still get 429s"
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-job-looks-hung" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        "The job looks hung"
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#checkpointerror-on-rerun" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        "CheckpointError on rerun"
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#pickling-errors-with-executorprocess" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        "Pickling errors with executor="process""
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#on_progress-totals-keep-changing" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        "on_progress totals keep changing"
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#values-raised-instead-of-giving-me-what-completed" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        "values() raised instead of giving me what completed"
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-run-timed_out-but-my-function-is-still-running" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        "The run TIMED_OUT but my function is still running"
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#my-parallel-logs-are-interleaved-unreadable" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        "My parallel logs are interleaved / unreadable"
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#still-stuck" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Still stuck?
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
   
   
     
@@ -449,10 +880,10 @@
         
           
         
-        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_3" >
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_4" >
         
           
-          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="">
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="">
             
   
   
@@ -470,8 +901,8 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_3">
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_4">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -740,6 +1171,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../../cookbook/readable-parallel-logs/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Keep Logs from Parallel Tasks Readable
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../cookbook/streaming-etl/" class="md-nav__link">
         
   
@@ -828,314 +1287,6 @@
       
   
   
-    
-  
-  
-  
-    
-    
-    
-    
-      
-        
-        
-      
-    
-    
-    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
-      
-        
-        
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" checked>
-        
-          
-          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="">
-            
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    User Guide
-  
-
-    
-  </span>
-  
-  
-
-            <span class="md-nav__icon md-icon"></span>
-          </label>
-        
-        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="true">
-          <label class="md-nav__title" for="__nav_4">
-            <span class="md-nav__icon md-icon"></span>
-            
-  
-    User Guide
-  
-
-          </label>
-          <ul class="md-nav__list" data-md-scrollfix>
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../advanced-features/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Advanced Features
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../best-practices/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Best Practices
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../testing/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Testing
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-    
-  
-  
-  
-    <li class="md-nav__item md-nav__item--active">
-      
-      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
-      
-      
-        
-      
-      
-        <label class="md-nav__link md-nav__link--active" for="__toc">
-          
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Troubleshooting
-  
-
-    
-  </span>
-  
-  
-
-          <span class="md-nav__icon md-icon"></span>
-        </label>
-      
-      <a href="./" class="md-nav__link md-nav__link--active">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Troubleshooting
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-      
-        
-
-<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
-  
-  
-  
-    
-  
-  
-    <label class="md-nav__title" for="__toc">
-      <span class="md-nav__icon md-icon"></span>
-      Table of contents
-    </label>
-    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
-      
-        <li class="md-nav__item">
-  <a href="#i-set-rate_limit-but-i-still-get-429s" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        "I set rate_limit but I still get 429s"
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#the-job-looks-hung" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        "The job looks hung"
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#checkpointerror-on-rerun" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        "CheckpointError on rerun"
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#pickling-errors-with-executorprocess" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        "Pickling errors with executor="process""
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#on_progress-totals-keep-changing" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        "on_progress totals keep changing"
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#values-raised-instead-of-giving-me-what-completed" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        "values() raised instead of giving me what completed"
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#the-run-timed_out-but-my-function-is-still-running" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        "The run TIMED_OUT but my function is still running"
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#still-stuck" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Still stuck?
-      
-    </span>
-  </a>
-  
-</li>
-      
-    </ul>
-  
-</nav>
-      
-    </li>
-  
-
-              
-            
-          </ul>
-        </nav>
-      
-    </li>
-  
-
-    
-      
-      
-  
-  
   
   
     
@@ -1200,7 +1351,7 @@
   <span class="md-ellipsis">
     
   
-    Core
+    Core (Sync)
   
 
     
@@ -1256,7 +1407,35 @@
   <span class="md-ellipsis">
     
   
-    Rate Limiting
+    Rate Limiting & Policies
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api-reference/control-and-testing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Control, Context & Testing
   
 
     
@@ -1781,6 +1960,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#my-parallel-logs-are-interleaved-unreadable" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        "My parallel logs are interleaved / unreadable"
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#still-stuck" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1835,8 +2025,10 @@ documented.</p>
 </li>
 <li>
 <p><strong>You're not alone on the key.</strong> Dashboards, cron jobs, and
-   colleagues share quotas. The limiter can only pace what goes through
-   it — budget for the traffic it can't see.</p>
+   colleagues share quotas. Enable <code>Limiter(..., adaptive=True)</code> so
+   pyarallel cuts its rate automatically on 429/503 responses and climbs
+   back smoothly, or share one quota across OS processes with
+   <code>SqliteLimiterBackend</code> (or a custom <code>LimiterBackend</code>).</p>
 </li>
 </ol>
 <h2 id="the-job-looks-hung">"The job looks hung"<a class="headerlink" href="#the-job-looks-hung" title="Permanent link">&para;</a></h2>
@@ -1888,7 +2080,7 @@ hand back a partial list dressed as a whole — it raises <code>TimeoutError</co
 items failed. Branch on status first; opt into partials explicitly:</p>
 <div class="highlight"><pre><span></span><code><span class="n">result</span> <span class="o">=</span> <span class="n">parallel_map</span><span class="p">(</span><span class="n">fetch</span><span class="p">,</span> <span class="n">items</span><span class="p">,</span> <span class="n">timeout</span><span class="o">=</span><span class="mi">600</span><span class="p">,</span> <span class="n">max_errors</span><span class="o">=</span><span class="mi">25</span><span class="p">)</span>
 
-<span class="k">if</span> <span class="n">result</span><span class="o">.</span><span class="n">status</span> <span class="ow">is</span> <span class="n">RunStatus</span><span class="o">.</span><span class="n">COMPLETED</span> <span class="ow">and</span> <span class="n">result</span><span class="o">.</span><span class="n">ok</span><span class="p">:</span>
+<span class="k">if</span> <span class="n">result</span><span class="o">.</span><span class="n">ok</span><span class="p">:</span>
     <span class="n">rows</span> <span class="o">=</span> <span class="n">result</span><span class="o">.</span><span class="n">values</span><span class="p">()</span>
 <span class="k">else</span><span class="p">:</span>
     <span class="n">rows</span> <span class="o">=</span> <span class="n">result</span><span class="o">.</span><span class="n">ok_values</span><span class="p">()</span>        <span class="c1"># explicit: partial results</span>
@@ -1898,9 +2090,19 @@ items failed. Branch on status first; opt into partials explicitly:</p>
 <p>Python threads cannot be killed. When the wall-clock <code>timeout=</code> hits,
 pyarallel stops admitting work and returns honestly — but sync work
 already <em>inside</em> a worker runs to completion in the background. If that
-matters (side effects, spend), either put timeouts inside the function,
-or use the async API where <code>task_timeout=</code> genuinely cancels the task
-at its next await point.</p>
+matters (side effects, spend):</p>
+<ul>
+<li>Pass <code>drain=30.0</code> to give already-running items a bounded window to
+  finish and commit to the checkpoint before returning.</li>
+<li>Check <code>current_run().stopped</code> inside multi-step sync tasks so they
+  exit cooperatively.</li>
+<li>Put timeouts on your HTTP/DB calls, or use the async API where
+  <code>task_timeout=</code> cancels the task at its next <code>await</code>.</li>
+</ul>
+<h2 id="my-parallel-logs-are-interleaved-unreadable">"My parallel logs are interleaved / unreadable"<a class="headerlink" href="#my-parallel-logs-are-interleaved-unreadable" title="Permanent link">&para;</a></h2>
+<p>Buffer per-item log lines inside the task and print whole blocks from
+<code>on_result=</code> on the driver thread — see
+<a href="../../cookbook/readable-parallel-logs/">Keep Logs from Parallel Tasks Readable</a>.</p>
 <h2 id="still-stuck">Still stuck?<a class="headerlink" href="#still-stuck" title="Permanent link">&para;</a></h2>
 <p><code>sequential=True</code> runs the identical call inline with real stack traces
 and working breakpoints — the fastest way to separate "my function is

@@ -13,7 +13,7 @@
         <link rel="canonical" href="https://oneryalcin.github.io/pyarallel/api-reference/core/">
       
       
-        <link rel="prev" href="../../user-guide/troubleshooting/">
+        <link rel="prev" href="../../cookbook/cpu-fanout/">
       
       
         <link rel="next" href="../async/">
@@ -27,7 +27,7 @@
     
     
       
-        <title>Core - Pyarallel</title>
+        <title>Core (Sync) - Pyarallel</title>
       
     
     
@@ -76,7 +76,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#api-reference-core" class="md-skip">
+        <a href="#core-api-sync" class="md-skip">
           Skip to content
         </a>
       
@@ -112,7 +112,7 @@
         <div class="md-header__topic" data-md-component="header-topic">
           <span class="md-ellipsis">
             
-              Core
+              Core (Sync)
             
           </span>
         </div>
@@ -378,7 +378,7 @@
   <span class="md-ellipsis">
     
   
-    Which API Should I Use?
+    Which API & Policy Should I Use?
   
 
     
@@ -459,7 +459,7 @@
   <span class="md-ellipsis">
     
   
-    Cookbook
+    User Guide
   
 
     
@@ -472,6 +472,291 @@
         
         <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
           <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    User Guide
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/rate-limiting-and-concurrency/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Rate Limiting & Concurrency
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/retries-breakers-and-deferral/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Retries, Circuit Breakers & Deferral
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/stopping-and-run-context/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Stopping, Timeouts & Run Context
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/checkpointing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Checkpointing & Resume
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/streaming/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Streaming & Executors
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/testing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Testing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/best-practices/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Best Practices
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/troubleshooting/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Troubleshooting
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_4" >
+        
+          
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cookbook
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_4">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -740,6 +1025,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../../cookbook/readable-parallel-logs/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Keep Logs from Parallel Tasks Readable
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../cookbook/streaming-etl/" class="md-nav__link">
         
   
@@ -804,179 +1117,6 @@
     
   
     CPU-Bound Fan-Out
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-          </ul>
-        </nav>
-      
-    </li>
-  
-
-    
-      
-      
-  
-  
-  
-  
-    
-    
-    
-    
-      
-        
-        
-      
-    
-    
-    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
-      
-        
-        
-          
-        
-        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_4" >
-        
-          
-          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="">
-            
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    User Guide
-  
-
-    
-  </span>
-  
-  
-
-            <span class="md-nav__icon md-icon"></span>
-          </label>
-        
-        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_4">
-            <span class="md-nav__icon md-icon"></span>
-            
-  
-    User Guide
-  
-
-          </label>
-          <ul class="md-nav__list" data-md-scrollfix>
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../user-guide/advanced-features/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Advanced Features
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../user-guide/best-practices/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Best Practices
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../user-guide/testing/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Testing
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../user-guide/troubleshooting/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Troubleshooting
   
 
     
@@ -1074,7 +1214,7 @@
   <span class="md-ellipsis">
     
   
-    Core
+    Core (Sync)
   
 
     
@@ -1092,7 +1232,7 @@
   <span class="md-ellipsis">
     
   
-    Core
+    Core (Sync)
   
 
     
@@ -1140,166 +1280,6 @@
   
 </li>
         
-          <li class="md-nav__item">
-  <a href="#examples" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Examples
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#handle-results-as-they-complete" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Handle Results as They Complete
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#identify-results-by-application-key" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Identify Results by Application Key
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#debug-mode-with-sequentialtrue" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Debug Mode with sequential=True
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#context-variables" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Context Variables
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#worker-lifecycle" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Worker Lifecycle
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#early-abort-with-max_errors" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Early Abort with max_errors
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#checkpoint-resume" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Checkpoint / Resume
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#inspect-an-existing-checkpoint" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Inspect an Existing Checkpoint
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#notes-on-progress-and-unsized-iterables" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Notes on Progress and Unsized Iterables
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#parallel" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        @parallel
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="@parallel">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#parameters_1" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Parameters
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#usage" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Usage
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#method-support" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Method Support
-      
-    </span>
-  </a>
-  
-</li>
-        
       </ul>
     </nav>
   
@@ -1314,23 +1294,6 @@
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="parallel_starmap">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#examples_1" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Examples
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
-  
 </li>
       
         <li class="md-nav__item">
@@ -1342,138 +1305,16 @@
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="parallel_iter">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#when-to-use" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        When to Use
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#parameters_2" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Parameters
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#yields" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Yields
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#ordered-streaming" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Ordered streaming
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#progress" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Progress
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#stopping-early" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Stopping early
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
-  
 </li>
       
         <li class="md-nav__item">
-  <a href="#itemresult" class="md-nav__link">
+  <a href="#parallel" class="md-nav__link">
     <span class="md-ellipsis">
       
-        ItemResult
+        @parallel
       
     </span>
   </a>
-  
-    <nav class="md-nav" aria-label="ItemResult">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#properties" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Properties
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#invariant" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Invariant
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#accounting-example" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Accounting example
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#example" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Example
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -1486,72 +1327,27 @@
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="ParallelResult">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#properties-and-methods" class="md-nav__link">
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#itemresult" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Properties and Methods
+        ItemResult
       
     </span>
   </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#example_1" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Example
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
         <li class="md-nav__item">
-  <a href="#ratelimit" class="md-nav__link">
+  <a href="#runstatus-outcome-exceptions" class="md-nav__link">
     <span class="md-ellipsis">
       
-        RateLimit
+        RunStatus &amp; Outcome Exceptions
       
     </span>
   </a>
-  
-    <nav class="md-nav" aria-label="RateLimit">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#property" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Property
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#examples_2" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Examples
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -1568,43 +1364,10 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#backoff-behavior" class="md-nav__link">
+  <a href="#retryfor_http" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Backoff Behavior
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#examples_3" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Examples
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#retryfor_http-the-prewired-http-policy" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Retry.for_http() — the prewired HTTP policy
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#server-driven-backoff-under-the-hood" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Server-Driven Backoff (under the hood)
+        Retry.for_http
       
     </span>
   </a>
@@ -1667,7 +1430,35 @@
   <span class="md-ellipsis">
     
   
-    Rate Limiting
+    Rate Limiting & Policies
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../control-and-testing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Control, Context & Testing
   
 
     
@@ -2137,166 +1928,6 @@
   
 </li>
         
-          <li class="md-nav__item">
-  <a href="#examples" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Examples
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#handle-results-as-they-complete" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Handle Results as They Complete
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#identify-results-by-application-key" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Identify Results by Application Key
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#debug-mode-with-sequentialtrue" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Debug Mode with sequential=True
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#context-variables" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Context Variables
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#worker-lifecycle" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Worker Lifecycle
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#early-abort-with-max_errors" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Early Abort with max_errors
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#checkpoint-resume" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Checkpoint / Resume
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#inspect-an-existing-checkpoint" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Inspect an Existing Checkpoint
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#notes-on-progress-and-unsized-iterables" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Notes on Progress and Unsized Iterables
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#parallel" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        @parallel
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="@parallel">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#parameters_1" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Parameters
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#usage" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Usage
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#method-support" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Method Support
-      
-    </span>
-  </a>
-  
-</li>
-        
       </ul>
     </nav>
   
@@ -2311,23 +1942,6 @@
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="parallel_starmap">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#examples_1" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Examples
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
-  
 </li>
       
         <li class="md-nav__item">
@@ -2339,138 +1953,16 @@
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="parallel_iter">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#when-to-use" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        When to Use
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#parameters_2" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Parameters
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#yields" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Yields
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#ordered-streaming" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Ordered streaming
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#progress" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Progress
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#stopping-early" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Stopping early
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
-  
 </li>
       
         <li class="md-nav__item">
-  <a href="#itemresult" class="md-nav__link">
+  <a href="#parallel" class="md-nav__link">
     <span class="md-ellipsis">
       
-        ItemResult
+        @parallel
       
     </span>
   </a>
-  
-    <nav class="md-nav" aria-label="ItemResult">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#properties" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Properties
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#invariant" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Invariant
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#accounting-example" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Accounting example
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#example" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Example
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -2483,72 +1975,27 @@
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="ParallelResult">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#properties-and-methods" class="md-nav__link">
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#itemresult" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Properties and Methods
+        ItemResult
       
     </span>
   </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#example_1" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Example
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
         <li class="md-nav__item">
-  <a href="#ratelimit" class="md-nav__link">
+  <a href="#runstatus-outcome-exceptions" class="md-nav__link">
     <span class="md-ellipsis">
       
-        RateLimit
+        RunStatus &amp; Outcome Exceptions
       
     </span>
   </a>
-  
-    <nav class="md-nav" aria-label="RateLimit">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#property" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Property
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#examples_2" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Examples
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -2565,43 +2012,10 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#backoff-behavior" class="md-nav__link">
+  <a href="#retryfor_http" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Backoff Behavior
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#examples_3" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Examples
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#retryfor_http-the-prewired-http-policy" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Retry.for_http() — the prewired HTTP policy
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#server-driven-backoff-under-the-hood" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Server-Driven Backoff (under the hood)
+        Retry.for_http
       
     </span>
   </a>
@@ -2633,34 +2047,41 @@
   
 
 
-<h1 id="api-reference-core">API Reference: Core<a class="headerlink" href="#api-reference-core" title="Permanent link">&para;</a></h1>
+<h1 id="core-api-sync">Core API (Sync)<a class="headerlink" href="#core-api-sync" title="Permanent link">&para;</a></h1>
+<p>All sync entry points share the same bounded-window engine, policy primitives, and structured result contract.</p>
+<hr />
 <h2 id="parallel_map"><code>parallel_map</code><a class="headerlink" href="#parallel_map" title="Permanent link">&para;</a></h2>
-<p>Execute a function over items in parallel, returning ordered results.</p>
 <!-- docs-check: skip -->
-<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">pyarallel</span><span class="w"> </span><span class="kn">import</span> <span class="n">parallel_map</span>
-
-<span class="n">results</span> <span class="o">=</span> <span class="n">parallel_map</span><span class="p">(</span>
-    <span class="n">fn</span><span class="p">,</span>                              <span class="c1"># Function to apply to each item</span>
-    <span class="n">items</span><span class="p">,</span>                           <span class="c1"># Any iterable</span>
+<div class="highlight"><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">parallel_map</span><span class="p">[</span><span class="n">T</span><span class="p">,</span> <span class="n">R</span><span class="p">](</span>
+    <span class="n">fn</span><span class="p">:</span> <span class="n">Callable</span><span class="p">[[</span><span class="n">T</span><span class="p">],</span> <span class="n">R</span><span class="p">],</span>
+    <span class="n">items</span><span class="p">:</span> <span class="n">Iterable</span><span class="p">[</span><span class="n">T</span><span class="p">],</span>
     <span class="o">*</span><span class="p">,</span>
-    <span class="n">workers</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>                    <span class="c1"># Number of parallel workers</span>
-    <span class="n">executor</span><span class="o">=</span><span class="s2">&quot;thread&quot;</span><span class="p">,</span>               <span class="c1"># &quot;thread&quot;, &quot;process&quot;, or &quot;interpreter&quot; (3.14+)</span>
-    <span class="n">rate_limit</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>                 <span class="c1"># RateLimit spec, shared Limiter, or ops/second</span>
-    <span class="n">timeout</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>                    <span class="c1"># Total timeout in seconds</span>
-    <span class="n">on_progress</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>                <span class="c1"># callback(completed, total)</span>
-    <span class="n">on_result</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>                  <span class="c1"># callback(ItemResult) in completion order</span>
-    <span class="n">window_size</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>                <span class="c1"># Admission window: max unresolved items</span>
-    <span class="n">retry</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>                      <span class="c1"># Retry(attempts=3, backoff=1.0)</span>
-    <span class="n">item_key</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>                   <span class="c1"># Application identity on ItemResult.key</span>
-    <span class="n">checkpoint</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>                 <span class="c1"># Path to a resume file (SQLite)</span>
-    <span class="n">checkpoint_key</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>             <span class="c1"># Stable per-item identity for resume</span>
-    <span class="n">max_errors</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>                 <span class="c1"># Abort after N failures</span>
-    <span class="n">sequential</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>                <span class="c1"># Debug mode: run inline, no pool</span>
-    <span class="n">worker_init</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>                <span class="c1"># Run once per worker before tasks</span>
-    <span class="n">max_tasks_per_worker</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>       <span class="c1"># Recycle process workers (process only)</span>
-<span class="p">)</span>
+    <span class="n">workers</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">executor</span><span class="p">:</span> <span class="n">Literal</span><span class="p">[</span><span class="s2">&quot;thread&quot;</span><span class="p">,</span> <span class="s2">&quot;process&quot;</span><span class="p">,</span> <span class="s2">&quot;interpreter&quot;</span><span class="p">]</span> <span class="o">=</span> <span class="s2">&quot;thread&quot;</span><span class="p">,</span>
+    <span class="n">rate_limit</span><span class="p">:</span> <span class="n">Limiter</span> <span class="o">|</span> <span class="n">KeyedLimiter</span> <span class="o">|</span> <span class="n">RateLimit</span> <span class="o">|</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">timeout</span><span class="p">:</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">on_progress</span><span class="p">:</span> <span class="n">Callable</span><span class="p">[[</span><span class="nb">int</span><span class="p">,</span> <span class="nb">int</span><span class="p">],</span> <span class="kc">None</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">on_result</span><span class="p">:</span> <span class="n">Callable</span><span class="p">[[</span><span class="n">ItemResult</span><span class="p">[</span><span class="n">R</span><span class="p">]],</span> <span class="kc">None</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">window_size</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">retry</span><span class="p">:</span> <span class="n">Retry</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">item_key</span><span class="p">:</span> <span class="n">Callable</span><span class="p">[[</span><span class="n">T</span><span class="p">],</span> <span class="nb">str</span> <span class="o">|</span> <span class="nb">int</span> <span class="o">|</span> <span class="nb">bytes</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">checkpoint</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="n">Path</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">checkpoint_key</span><span class="p">:</span> <span class="n">Callable</span><span class="p">[[</span><span class="n">T</span><span class="p">],</span> <span class="nb">str</span> <span class="o">|</span> <span class="nb">int</span> <span class="o">|</span> <span class="nb">bytes</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">checkpoint_version</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="nb">int</span> <span class="o">|</span> <span class="nb">bytes</span> <span class="o">|</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">str</span> <span class="o">|</span> <span class="nb">int</span> <span class="o">|</span> <span class="nb">bytes</span><span class="p">,</span> <span class="o">...</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">max_errors</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">stop_on</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">type</span><span class="p">[</span><span class="ne">Exception</span><span class="p">],</span> <span class="o">...</span><span class="p">]</span> <span class="o">|</span> <span class="n">Callable</span><span class="p">[[</span><span class="ne">Exception</span><span class="p">],</span> <span class="nb">bool</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">stop</span><span class="p">:</span> <span class="n">StopToken</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">drain</span><span class="p">:</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">interrupt</span><span class="p">:</span> <span class="n">Literal</span><span class="p">[</span><span class="s2">&quot;raise&quot;</span><span class="p">,</span> <span class="s2">&quot;stop&quot;</span><span class="p">]</span> <span class="o">=</span> <span class="s2">&quot;raise&quot;</span><span class="p">,</span>
+    <span class="n">breaker</span><span class="p">:</span> <span class="n">KeyedBreaker</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">clock</span><span class="p">:</span> <span class="n">Clock</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">max_deferrals</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">12</span><span class="p">,</span>
+    <span class="n">sequential</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
+    <span class="n">worker_init</span><span class="p">:</span> <span class="n">Callable</span><span class="p">[[],</span> <span class="kc">None</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">max_tasks_per_worker</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+<span class="p">)</span> <span class="o">-&gt;</span> <span class="n">ParallelResult</span><span class="p">[</span><span class="n">R</span><span class="p">]</span>
 </code></pre></div>
-<p><strong>Returns:</strong> <code>ParallelResult[R]</code></p>
+<p>Apply <code>fn</code> to each element of <code>items</code> in parallel and return a <code>ParallelResult[R]</code> preserving input order.</p>
 <h3 id="parameters">Parameters<a class="headerlink" href="#parameters" title="Permanent link">&para;</a></h3>
 <table>
 <thead>
@@ -2674,699 +2095,327 @@
 <tbody>
 <tr>
 <td><code>fn</code></td>
-<td><code>Callable</code></td>
-<td>required</td>
+<td><code>Callable[[T], R]</code></td>
+<td>—</td>
 <td>Function to apply to each item</td>
 </tr>
 <tr>
 <td><code>items</code></td>
-<td><code>Iterable</code></td>
-<td>required</td>
-<td>Any iterable (list, generator, range, set, ...)</td>
+<td><code>Iterable[T]</code></td>
+<td>—</td>
+<td>Input iterable (consumed lazily through the admission window)</td>
 </tr>
 <tr>
 <td><code>workers</code></td>
 <td><code>int \| None</code></td>
 <td><code>None</code></td>
-<td>Number of parallel workers. <code>None</code> lets the executor choose</td>
+<td>Pool size (<code>min(32, cpu_count + 4)</code> for <code>"thread"</code> and <code>"interpreter"</code>; <code>cpu_count</code> for <code>"process"</code>)</td>
 </tr>
 <tr>
 <td><code>executor</code></td>
 <td><code>"thread" \| "process" \| "interpreter"</code></td>
 <td><code>"thread"</code></td>
-<td>Thread pool, process pool, or (Python 3.14+) sub-interpreter pool. Interpreter follows the process rules — importable module-level functions, no shared limiter, no contextvars — and C extensions without subinterpreter support (numpy among them) fail with <code>ImportError</code> inside workers</td>
+<td>Execution backend (<code>"interpreter"</code> requires Python 3.14+)</td>
 </tr>
 <tr>
 <td><code>rate_limit</code></td>
-<td><code>Limiter \| RateLimit \| float \| None</code></td>
+<td><code>Limiter \| KeyedLimiter \| RateLimit \| float \| None</code></td>
 <td><code>None</code></td>
-<td>Rate limiting (float = ops/second). Pass a shared <code>Limiter</code> to draw from one budget across calls</td>
+<td>Requests/second, <code>RateLimit</code>, shared <code>Limiter</code>, per-key <code>KeyedLimiter</code>, or <code>Bulkhead</code></td>
 </tr>
 <tr>
 <td><code>timeout</code></td>
 <td><code>float \| None</code></td>
 <td><code>None</code></td>
-<td>Total wall-clock timeout in seconds. Sets <code>result.timed_out</code> on expiry; the source is never drained after a stop</td>
+<td>Total wall-clock budget in seconds; sets <code>RunStatus.TIMED_OUT</code> on expiry</td>
 </tr>
 <tr>
 <td><code>on_progress</code></td>
 <td><code>Callable[[int, int], None] \| None</code></td>
 <td><code>None</code></td>
-<td>Progress callback <code>(completed, total)</code>. For unsized iterables, <code>total</code> is items seen so far</td>
+<td>Called on the driver thread with <code>(completed, total)</code></td>
 </tr>
 <tr>
 <td><code>on_result</code></td>
 <td><code>Callable[[ItemResult[R]], None] \| None</code></td>
 <td><code>None</code></td>
-<td>Live per-item callback on the driver thread, in completion order. Receives successes and failures with retry metadata; checkpoint hits have <code>attempts=0</code>. Exceptions propagate like <code>on_progress</code>. Use <code>async_parallel_iter</code> for awaited callback work</td>
+<td>Called on the driver thread with each <code>ItemResult</code> as it completes (see <a href="../../cookbook/readable-parallel-logs/">readable logs</a>)</td>
 </tr>
 <tr>
 <td><code>window_size</code></td>
 <td><code>int \| None</code></td>
-<td><code>None</code></td>
-<td>Admission window: max items submitted but unresolved (default <code>2 × workers</code>). A lookahead/memory bound, not a chunk size — no barriers, input consumed lazily</td>
+<td><code>None</code> (<code>2 * workers</code>)</td>
+<td>Maximum unresolved items admitted from <code>items</code> at once</td>
 </tr>
 <tr>
 <td><code>retry</code></td>
 <td><code>Retry \| None</code></td>
 <td><code>None</code></td>
-<td>Per-item retry with backoff</td>
+<td>Per-item retry policy (see <a href="#retry"><code>Retry</code></a>)</td>
 </tr>
 <tr>
 <td><code>item_key</code></td>
 <td><code>Callable[[T], str \| int \| bytes] \| None</code></td>
 <td><code>None</code></td>
-<td>Synchronous application identity attached to <code>ItemResult.key</code> for successes, failures, callbacks, and <code>.item_results()</code>. It does not affect ordering, and duplicate values are allowed</td>
+<td>Application identity attached to <code>ItemResult.key</code> (defaults to <code>checkpoint_key</code> when omitted)</td>
 </tr>
 <tr>
 <td><code>checkpoint</code></td>
 <td><code>str \| Path \| None</code></td>
 <td><code>None</code></td>
-<td>Checkpoint file for resumable runs — completed items load from disk on rerun. <strong>Contains pickle: treat the file like code</strong> — never resume from a file you didn't create (<a href="../../user-guide/advanced-features/#checkpoint-resume">details</a>)</td>
+<td>SQLite checkpoint path for resumable runs. <strong>Contains pickle — treat like code</strong> (<a href="../../user-guide/checkpointing/">details</a>)</td>
 </tr>
 <tr>
 <td><code>checkpoint_key</code></td>
 <td><code>Callable[[T], str \| int \| bytes] \| None</code></td>
 <td><code>None</code></td>
-<td>Stable per-item identity — rows keyed by identity instead of position, so evolving inputs keep their completed work. Requires <code>checkpoint=</code></td>
+<td>Stable item identity for checkpoint rows (requires <code>checkpoint=</code>)</td>
 </tr>
 <tr>
 <td><code>checkpoint_version</code></td>
-<td><code>str \| int \| bytes \| tuple \| None</code></td>
+<td><code>str \| int \| bytes \| tuple[...] \| None</code></td>
 <td><code>None</code></td>
-<td>Semantic token joining checkpoint identity — the config function inspection can't see (prompt, model). Changed token fails closed with both versions in the error. Requires <code>checkpoint=</code></td>
+<td>Semantic version fence; mismatches raise <code>CheckpointError</code> (requires <code>checkpoint=</code>)</td>
 </tr>
 <tr>
 <td><code>max_errors</code></td>
 <td><code>int \| None</code></td>
 <td><code>None</code></td>
-<td>Abort after this many failures (counted after retries). Unrun items are marked <code>Aborted</code></td>
+<td>Abort run as <code>RunStatus.ABORTED</code> after this many exhausted item failures</td>
+</tr>
+<tr>
+<td><code>stop_on</code></td>
+<td><code>tuple[type[Exception], ...] \| Callable[[Exception], bool] \| None</code></td>
+<td><code>None</code></td>
+<td>Fatal-error filter; bypasses <code>Retry</code>, aborts as <code>RunStatus.ABORTED</code>, sets <code>result.stop_error</code></td>
 </tr>
 <tr>
 <td><code>stop</code></td>
 <td><code>StopToken \| None</code></td>
 <td><code>None</code></td>
-<td>Cooperative cancel: <code>token.stop()</code> (thread/signal-safe) ceases admission, keeps completed checkpoint rows, reports <code>RunStatus.CANCELLED</code>, marks unresolved items <code>Cancelled</code>. See <a href="../../user-guide/advanced-features/#cooperative-stop-stoptoken">Cooperative Stop</a></td>
+<td>Cooperative cancel token; flipped by external <code>.stop()</code> <em>and</em> by any early stop of this run</td>
+</tr>
+<tr>
+<td><code>drain</code></td>
+<td><code>float \| None</code></td>
+<td><code>None</code></td>
+<td>Bounded seconds to let already-running items finish and commit when stopping</td>
+</tr>
+<tr>
+<td><code>interrupt</code></td>
+<td><code>"raise" \| "stop"</code></td>
+<td><code>"raise"</code></td>
+<td><code>"stop"</code> installs a scoped main-thread <code>SIGINT</code> handler (1st Ctrl-C stops/drains; 2nd raises)</td>
+</tr>
+<tr>
+<td><code>breaker</code></td>
+<td><code>KeyedBreaker \| None</code></td>
+<td><code>None</code></td>
+<td>Per-target circuit breaker (<code>executor="thread"</code> or <code>sequential=True</code> only)</td>
+</tr>
+<tr>
+<td><code>clock</code></td>
+<td><code>Clock \| None</code></td>
+<td><code>None</code></td>
+<td>Custom clock (e.g. <code>FakeClock</code>) for deterministic virtual-time tests</td>
+</tr>
+<tr>
+<td><code>max_deferrals</code></td>
+<td><code>int</code></td>
+<td><code>12</code></td>
+<td>Max times an item may <code>raise Defer(...)</code> before failing with <code>Starved</code></td>
 </tr>
 <tr>
 <td><code>sequential</code></td>
 <td><code>bool</code></td>
 <td><code>False</code></td>
-<td>Run every item inline in the calling thread — no pool, real stack traces, working breakpoints. <code>workers</code> is ignored</td>
+<td>Run inline in the calling thread for debugging (no pool, real tracebacks, working breakpoints)</td>
 </tr>
 <tr>
 <td><code>worker_init</code></td>
 <td><code>Callable[[], None] \| None</code></td>
 <td><code>None</code></td>
-<td>Run once per worker before it takes tasks (one DB connection / model per worker). Must be picklable for <code>executor="process"</code>; for <code>executor="interpreter"</code> it must be a module-level function in an importable module</td>
+<td>Initializer called once per worker before taking tasks</td>
 </tr>
 <tr>
 <td><code>max_tasks_per_worker</code></td>
 <td><code>int \| None</code></td>
 <td><code>None</code></td>
-<td>Recycle each process worker after N tasks (native-leak guard). Requires <code>executor="process"</code></td>
+<td>Recycle process workers after this many tasks (<code>executor="process"</code> only)</td>
 </tr>
 </tbody>
 </table>
-<h3 id="examples">Examples<a class="headerlink" href="#examples" title="Permanent link">&para;</a></h3>
-<div class="highlight"><pre><span></span><code><span class="c1"># Basic</span>
-<span class="n">results</span> <span class="o">=</span> <span class="n">parallel_map</span><span class="p">(</span><span class="n">fetch</span><span class="p">,</span> <span class="n">urls</span><span class="p">,</span> <span class="n">workers</span><span class="o">=</span><span class="mi">10</span><span class="p">)</span>
-
-<span class="c1"># With rate limit object</span>
-<span class="n">results</span> <span class="o">=</span> <span class="n">parallel_map</span><span class="p">(</span><span class="n">fetch</span><span class="p">,</span> <span class="n">urls</span><span class="p">,</span> <span class="n">rate_limit</span><span class="o">=</span><span class="n">RateLimit</span><span class="p">(</span><span class="mi">100</span><span class="p">,</span> <span class="s2">&quot;minute&quot;</span><span class="p">))</span>
-
-<span class="c1"># With rate limit shorthand</span>
-<span class="n">results</span> <span class="o">=</span> <span class="n">parallel_map</span><span class="p">(</span><span class="n">fetch</span><span class="p">,</span> <span class="n">urls</span><span class="p">,</span> <span class="n">rate_limit</span><span class="o">=</span><span class="mi">10</span><span class="p">)</span>  <span class="c1"># 10 per second</span>
-
-<span class="c1"># With timeout and progress</span>
-<span class="n">results</span> <span class="o">=</span> <span class="n">parallel_map</span><span class="p">(</span><span class="n">fetch</span><span class="p">,</span> <span class="n">urls</span><span class="p">,</span> <span class="n">timeout</span><span class="o">=</span><span class="mf">60.0</span><span class="p">,</span>
-                       <span class="n">on_progress</span><span class="o">=</span><span class="k">lambda</span> <span class="n">d</span><span class="p">,</span> <span class="n">t</span><span class="p">:</span> <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;</span><span class="si">{</span><span class="n">d</span><span class="si">}</span><span class="s2">/</span><span class="si">{</span><span class="n">t</span><span class="si">}</span><span class="s2">&quot;</span><span class="p">))</span>
-
-<span class="c1"># Wider admission window — more lookahead for uneven task durations</span>
-<span class="n">results</span> <span class="o">=</span> <span class="n">parallel_map</span><span class="p">(</span><span class="n">process</span><span class="p">,</span> <span class="n">million_items</span><span class="p">,</span> <span class="n">workers</span><span class="o">=</span><span class="mi">8</span><span class="p">,</span> <span class="n">window_size</span><span class="o">=</span><span class="mi">500</span><span class="p">)</span>
-
-<span class="c1"># With retry — flaky network calls</span>
-<span class="n">results</span> <span class="o">=</span> <span class="n">parallel_map</span><span class="p">(</span><span class="n">fetch</span><span class="p">,</span> <span class="n">urls</span><span class="p">,</span> <span class="n">workers</span><span class="o">=</span><span class="mi">10</span><span class="p">,</span> <span class="n">retry</span><span class="o">=</span><span class="n">Retry</span><span class="p">(</span><span class="n">attempts</span><span class="o">=</span><span class="mi">3</span><span class="p">,</span> <span class="n">backoff</span><span class="o">=</span><span class="mf">1.0</span><span class="p">))</span>
-
-<span class="c1"># Resumable — crash at item 40k does not restart from zero</span>
-<span class="n">results</span> <span class="o">=</span> <span class="n">parallel_map</span><span class="p">(</span><span class="n">embed</span><span class="p">,</span> <span class="n">chunks</span><span class="p">,</span> <span class="n">checkpoint</span><span class="o">=</span><span class="s2">&quot;embeddings.ckpt&quot;</span><span class="p">)</span>
-
-<span class="c1"># Abort early — a dead API costs tens of calls, not thousands</span>
-<span class="n">results</span> <span class="o">=</span> <span class="n">parallel_map</span><span class="p">(</span><span class="n">fetch</span><span class="p">,</span> <span class="n">urls</span><span class="p">,</span> <span class="n">workers</span><span class="o">=</span><span class="mi">10</span><span class="p">,</span> <span class="n">max_errors</span><span class="o">=</span><span class="mi">10</span><span class="p">)</span>
-</code></pre></div>
-<h3 id="handle-results-as-they-complete">Handle Results as They Complete<a class="headerlink" href="#handle-results-as-they-complete" title="Permanent link">&para;</a></h3>
-<p>Use <code>on_result=</code> when each result should be logged, measured, or handed to a
-fast synchronous sink without waiting for the complete <code>ParallelResult</code>:</p>
-<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">pyarallel</span><span class="w"> </span><span class="kn">import</span> <span class="n">ItemResult</span><span class="p">,</span> <span class="n">parallel_map</span>
-
-
-<span class="k">def</span><span class="w"> </span><span class="nf">divide</span><span class="p">(</span><span class="n">value</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">float</span><span class="p">:</span>
-    <span class="k">return</span> <span class="mi">100</span> <span class="o">/</span> <span class="n">value</span>
-
-
-<span class="k">def</span><span class="w"> </span><span class="nf">record</span><span class="p">(</span><span class="n">item</span><span class="p">:</span> <span class="n">ItemResult</span><span class="p">[</span><span class="nb">float</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
-    <span class="k">if</span> <span class="n">item</span><span class="o">.</span><span class="n">ok</span><span class="p">:</span>
-        <span class="nb">print</span><span class="p">(</span>
-            <span class="sa">f</span><span class="s2">&quot;item </span><span class="si">{</span><span class="n">item</span><span class="o">.</span><span class="n">index</span><span class="si">}</span><span class="s2">: </span><span class="si">{</span><span class="n">item</span><span class="o">.</span><span class="n">value</span><span class="si">}</span><span class="s2"> &quot;</span>
-            <span class="sa">f</span><span class="s2">&quot;(</span><span class="si">{</span><span class="n">item</span><span class="o">.</span><span class="n">attempts</span><span class="si">}</span><span class="s2"> attempt(s), </span><span class="si">{</span><span class="n">item</span><span class="o">.</span><span class="n">duration</span><span class="si">:</span><span class="s2">.3f</span><span class="si">}</span><span class="s2">s)&quot;</span>
-        <span class="p">)</span>
-    <span class="k">else</span><span class="p">:</span>
-        <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;item </span><span class="si">{</span><span class="n">item</span><span class="o">.</span><span class="n">index</span><span class="si">}</span><span class="s2"> failed: </span><span class="si">{</span><span class="n">item</span><span class="o">.</span><span class="n">error</span><span class="si">}</span><span class="s2">&quot;</span><span class="p">)</span>
-
-
-<span class="n">result</span> <span class="o">=</span> <span class="n">parallel_map</span><span class="p">(</span><span class="n">divide</span><span class="p">,</span> <span class="p">[</span><span class="mi">5</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">4</span><span class="p">],</span> <span class="n">workers</span><span class="o">=</span><span class="mi">3</span><span class="p">,</span> <span class="n">on_result</span><span class="o">=</span><span class="n">record</span><span class="p">)</span>
-</code></pre></div>
-<p>The callback receives both successes and failures in completion order. A
-checkpoint hit is reported too, with <code>attempts=0</code> and <code>duration=0.0</code> because
-no work ran for that item during the resumed call.</p>
-<div class="admonition warning">
-<p class="admonition-title">Keep result callbacks fast</p>
-<p><code>on_result</code> runs inline on the driver thread. A slow or blocking callback
-delays completion processing and can hold up admission of more work. Hand
-off expensive persistence or network I/O to another queue, or consume
-<code>parallel_iter</code> when result handling is the main workload. For async code,
-use <code>async_parallel_iter</code> when handling must be awaited.</p>
-</div>
-<h3 id="identify-results-by-application-key">Identify Results by Application Key<a class="headerlink" href="#identify-results-by-application-key" title="Permanent link">&para;</a></h3>
-<p>Use <code>item_key=</code> when the source position is not the identity your logs,
-callbacks, or recovery tooling use. The function is synchronous and receives
-the original source item once as that item is admitted:</p>
-<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">pyarallel</span><span class="w"> </span><span class="kn">import</span> <span class="n">ItemResult</span><span class="p">,</span> <span class="n">parallel_map</span>
-
-
-<span class="n">customers</span> <span class="o">=</span> <span class="p">[</span>
-    <span class="p">{</span><span class="s2">&quot;id&quot;</span><span class="p">:</span> <span class="s2">&quot;customer-8f2&quot;</span><span class="p">,</span> <span class="s2">&quot;email&quot;</span><span class="p">:</span> <span class="s2">&quot;ada@example.com&quot;</span><span class="p">},</span>
-    <span class="p">{</span><span class="s2">&quot;id&quot;</span><span class="p">:</span> <span class="s2">&quot;customer-a17&quot;</span><span class="p">,</span> <span class="s2">&quot;email&quot;</span><span class="p">:</span> <span class="s2">&quot;grace@example.com&quot;</span><span class="p">},</span>
-<span class="p">]</span>
-
-
-<span class="k">def</span><span class="w"> </span><span class="nf">send_welcome</span><span class="p">(</span><span class="n">customer</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">str</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
-    <span class="k">return</span> <span class="sa">f</span><span class="s2">&quot;sent:</span><span class="si">{</span><span class="n">customer</span><span class="p">[</span><span class="s1">&#39;email&#39;</span><span class="p">]</span><span class="si">}</span><span class="s2">&quot;</span>
-
-
-<span class="k">def</span><span class="w"> </span><span class="nf">audit</span><span class="p">(</span><span class="n">receipt</span><span class="p">:</span> <span class="n">ItemResult</span><span class="p">[</span><span class="nb">str</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
-    <span class="k">if</span> <span class="n">receipt</span><span class="o">.</span><span class="n">ok</span><span class="p">:</span>
-        <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;</span><span class="si">{</span><span class="n">receipt</span><span class="o">.</span><span class="n">key</span><span class="si">}</span><span class="s2">: </span><span class="si">{</span><span class="n">receipt</span><span class="o">.</span><span class="n">value</span><span class="si">}</span><span class="s2">&quot;</span><span class="p">)</span>
-    <span class="k">else</span><span class="p">:</span>
-        <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;</span><span class="si">{</span><span class="n">receipt</span><span class="o">.</span><span class="n">key</span><span class="si">}</span><span class="s2">: failed: </span><span class="si">{</span><span class="n">receipt</span><span class="o">.</span><span class="n">error</span><span class="si">}</span><span class="s2">&quot;</span><span class="p">)</span>
-
-
-<span class="n">run</span> <span class="o">=</span> <span class="n">parallel_map</span><span class="p">(</span>
-    <span class="n">send_welcome</span><span class="p">,</span>
-    <span class="n">customers</span><span class="p">,</span>
-    <span class="n">item_key</span><span class="o">=</span><span class="k">lambda</span> <span class="n">customer</span><span class="p">:</span> <span class="n">customer</span><span class="p">[</span><span class="s2">&quot;id&quot;</span><span class="p">],</span>
-    <span class="n">on_result</span><span class="o">=</span><span class="n">audit</span><span class="p">,</span>
-<span class="p">)</span>
-
-<span class="c1"># Collected receipts carry the same identity in input order.</span>
-<span class="k">assert</span> <span class="p">[</span><span class="n">receipt</span><span class="o">.</span><span class="n">key</span> <span class="k">for</span> <span class="n">receipt</span> <span class="ow">in</span> <span class="n">run</span><span class="o">.</span><span class="n">item_results</span><span class="p">()]</span> <span class="o">==</span> <span class="p">[</span>
-    <span class="s2">&quot;customer-8f2&quot;</span><span class="p">,</span>
-    <span class="s2">&quot;customer-a17&quot;</span><span class="p">,</span>
-<span class="p">]</span>
-</code></pre></div>
-<p><code>ItemResult.index</code> remains the zero-based source position and remains the
-ordering field. Keys need not be unique; they are labels, not dictionary
-keys. The uniqueness rule applies only when an identity is also used for
-checkpoint rows through <code>checkpoint_key=</code>.</p>
-<div class="admonition warning">
-<p class="admonition-title">Key functions run inline</p>
-<p><code>item_key</code> must be a fast synchronous scalar function returning <code>str</code>,
-<code>int</code>, or <code>bytes</code>. It runs on the driver or event-loop thread before the
-task starts, so blocking I/O delays admission. Async key functions and
-other return types raise <code>TypeError</code>.</p>
-</div>
-<h3 id="debug-mode-with-sequentialtrue">Debug Mode with <code>sequential=True</code><a class="headerlink" href="#debug-mode-with-sequentialtrue" title="Permanent link">&para;</a></h3>
-<p><code>sequential=True</code> runs every item inline in the calling thread: no pool,
-no futures — real stack traces, working breakpoints, deterministic input
-order. It honors <code>rate_limit</code>, <code>retry</code>, <code>checkpoint</code>, <code>on_progress</code>, and
-<code>on_result</code>, and <code>max_errors</code>; <code>timeout</code> is checked between items only (an in-flight item
-cannot be interrupted). <code>workers</code> is ignored rather than rejected, so a
-single flag can flip production code into debug mode:</p>
-<div class="highlight"><pre><span></span><code><span class="n">results</span> <span class="o">=</span> <span class="n">parallel_map</span><span class="p">(</span><span class="n">fetch</span><span class="p">,</span> <span class="n">urls</span><span class="p">,</span> <span class="n">workers</span><span class="o">=</span><span class="mi">10</span><span class="p">,</span>
-                       <span class="n">sequential</span><span class="o">=</span><span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">&quot;DEBUG&quot;</span><span class="p">)</span> <span class="o">==</span> <span class="s2">&quot;1&quot;</span><span class="p">)</span>
-</code></pre></div>
-<p>The async API doesn't need it — <code>concurrency=1</code> already serializes.</p>
-<h3 id="context-variables">Context Variables<a class="headerlink" href="#context-variables" title="Permanent link">&para;</a></h3>
-<p><code>contextvars</code> set by the caller are visible inside thread-executor tasks:
-each item runs under a fresh copy of the submitting thread's context, so
-correlation IDs and request-scoped state survive into workers (they used
-to silently vanish). Writes inside tasks land in the copy and never leak
-back to the caller. Process workers are skipped — contexts don't pickle.</p>
-<h3 id="worker-lifecycle">Worker Lifecycle<a class="headerlink" href="#worker-lifecycle" title="Permanent link">&para;</a></h3>
-<p><code>worker_init=</code> runs once in each worker before it takes tasks — the
-place for one DB connection or one loaded model per worker instead of
-per item. With <code>executor="process"</code> it must be a module-level function
-(fail-fast <code>ValueError</code> otherwise). Note: the initializer's contextvars
-are invisible to tasks (tasks run under the caller's context) — use
-globals or thread-locals for per-worker state.</p>
-<p><code>max_tasks_per_worker=</code> recycles each <strong>process</strong> worker after N tasks —
-the standard guard against native-library memory leaks. With
-<code>executor="thread"</code> or <code>executor="interpreter"</code> it raises <code>ValueError</code>
-(explicit beats silent ignore — only process pools recycle workers).</p>
-<h3 id="early-abort-with-max_errors">Early Abort with <code>max_errors</code><a class="headerlink" href="#early-abort-with-max_errors" title="Permanent link">&para;</a></h3>
-<p>With <code>max_errors=N</code>, the run stops once N items have failed (counted
-<strong>after</strong> retries are exhausted — an item that fails then succeeds on
-retry is a success), and <code>result.aborted</code> is set. Because all admission
-is windowed (<code>window_size</code> if set, else <code>2 × workers</code>), the abort is
-cheap by construction: total submissions stay within the abort point
-plus one window.</p>
-<p>On abort you still get a complete <code>ParallelResult</code> — one entry per input
-item. Finished work keeps its real result; items that never ran are
-marked with an <code>Aborted</code> exception, distinguishable from real failures:</p>
-<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">pyarallel</span><span class="w"> </span><span class="kn">import</span> <span class="n">Aborted</span>
-
-<span class="n">result</span> <span class="o">=</span> <span class="n">parallel_map</span><span class="p">(</span><span class="n">fetch</span><span class="p">,</span> <span class="n">urls</span><span class="p">,</span> <span class="n">workers</span><span class="o">=</span><span class="mi">10</span><span class="p">,</span> <span class="n">max_errors</span><span class="o">=</span><span class="mi">10</span><span class="p">)</span>
-<span class="n">real</span> <span class="o">=</span> <span class="p">[(</span><span class="n">i</span><span class="p">,</span> <span class="n">e</span><span class="p">)</span> <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">e</span> <span class="ow">in</span> <span class="n">result</span><span class="o">.</span><span class="n">failures</span><span class="p">()</span> <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">e</span><span class="p">,</span> <span class="n">Aborted</span><span class="p">)]</span>
-<span class="n">unrun</span> <span class="o">=</span> <span class="p">[</span><span class="n">i</span> <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">e</span> <span class="ow">in</span> <span class="n">result</span><span class="o">.</span><span class="n">failures</span><span class="p">()</span> <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">e</span><span class="p">,</span> <span class="n">Aborted</span><span class="p">)]</span>
-</code></pre></div>
-<p>Composes with <code>timeout=</code> (whichever fires first wins, each marking its
-own failure type) and with <code>checkpoint=</code> — completed successes are
-already persisted, so the aborted job resumes exactly where it stopped.
-Streaming APIs take <code>max_errors</code> too: the stream simply ends after the
-Nth failure is yielded, with no placeholder items. In <code>ordered=True</code>
-mode the ending failure is still delivered in input order — admission
-has stopped, so the wait is bounded to the window in <em>items</em>, but not
-in time: a task that never completes blocks the ordered stream, exactly
-as it blocks every other sync call (threads cannot be cancelled). Put
-timeouts inside your function, or use the default unordered mode for
-the promptest abort on a dead API. Completed-but-unyielded successes
-behind the ending failure are discarded.</p>
-<p>The input source is <strong>never consumed after the stop</strong> — a blocking or
-infinite generator stays untouched. Sized inputs get one <code>Aborted</code>
-entry per unseen item (by count); unsized inputs return a result
-covering only the items actually pulled from the source.</p>
-<h3 id="checkpoint-resume">Checkpoint / Resume<a class="headerlink" href="#checkpoint-resume" title="Permanent link">&para;</a></h3>
-<p>With <code>checkpoint=</code> set, every completed item's result is written to a SQLite
-file as it finishes. Rerunning the same call resumes: completed items load
-from disk, failed and unseen items execute. Rows are keyed by item index plus
-a fingerprint of the item, so a changed input at the same position is
-recomputed, never served stale. The file is also bound to the mapped
-function's identity — name, code digest, and visible captured config
-(defaults, closure values, <code>functools.partial</code> arguments): resuming with a
-different, edited, or reconfigured function raises <code>CheckpointError</code> —
-stale reuse fails closed, never silently. Live objects in captured state
-count by type only (config inside them is invisible — delete the file when
-it changes); bound methods and callable objects are rejected because their
-entire state is opaque. <code>CheckpointError</code> is raised plainly by both the
-sync and async APIs — never wrapped in an <code>ExceptionGroup</code>.</p>
-<p>Constraints, stated honestly:</p>
-<ul>
-<li><strong>Items and results must be picklable.</strong> A result that cannot be
-  checkpointed aborts the run with <code>CheckpointError</code> — the alternative
-  (mislabeling a successful item as failed, or continuing with a checkpoint
-  that cannot resume) would lie to you.</li>
-<li><strong>Rows are positional by default.</strong> Reordering, prepending, or removing
-  input items shifts indices; the fingerprint check then forces every
-  shifted item to recompute. Pass <code>checkpoint_key=</code> when inputs evolve:</li>
-</ul>
-<div class="highlight"><pre><span></span><code><span class="n">parallel_map</span><span class="p">(</span><span class="n">fetch</span><span class="p">,</span> <span class="n">users</span><span class="p">,</span> <span class="n">checkpoint</span><span class="o">=</span><span class="s2">&quot;run.ckpt&quot;</span><span class="p">,</span>
-             <span class="n">checkpoint_key</span><span class="o">=</span><span class="k">lambda</span> <span class="n">u</span><span class="p">:</span> <span class="n">u</span><span class="o">.</span><span class="n">id</span><span class="p">)</span>
-</code></pre></div>
-<p>Rows are then keyed by identity — prepending an item runs only the new
-  item, reordering recomputes nothing. Keys must be unique per run
-  (duplicates raise <code>CheckpointError</code>); keys are type-tagged, so <code>1</code>,
-  <code>"1"</code>, and <code>b"1"</code> are three distinct rows; the fingerprint check still
-  applies — a changed payload under the same key recomputes. Changing the
-  key function just changes the keys (a cache miss, never a wrong hit).
-- <strong>Checkpoint files are schema v2.</strong> Files written by earlier versions
-  fail closed with a <code>CheckpointError</code> telling you to delete them — no
-  silent migration.
-- <strong>One run per file at a time.</strong> Failures are never checkpointed; a
-  resumed run retries them. Sharing one file between concurrently running
-  jobs is not supported.</p>
-<p>Available on <code>parallel_map</code>, <code>async_parallel_map</code>, and <code>.map()</code> — not on
-starmap or the streaming APIs.</p>
-<h3 id="inspect-an-existing-checkpoint">Inspect an Existing Checkpoint<a class="headerlink" href="#inspect-an-existing-checkpoint" title="Permanent link">&para;</a></h3>
-<p><code>checkpoint_info(path)</code> reads operational metadata without loading any pickled
-result value:</p>
-<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">pyarallel</span><span class="w"> </span><span class="kn">import</span> <span class="n">checkpoint_info</span>
-
-
-<span class="n">EXPECTED_VERSION</span> <span class="o">=</span> <span class="p">(</span><span class="s2">&quot;classify-v3&quot;</span><span class="p">,</span> <span class="s2">&quot;gpt-5&quot;</span><span class="p">)</span>
-<span class="n">info</span> <span class="o">=</span> <span class="n">checkpoint_info</span><span class="p">(</span><span class="s2">&quot;classify.ckpt&quot;</span><span class="p">)</span>
-
-<span class="k">if</span> <span class="n">info</span><span class="o">.</span><span class="n">checkpoint_version</span> <span class="o">!=</span> <span class="n">EXPECTED_VERSION</span><span class="p">:</span>
-    <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span><span class="s2">&quot;checkpoint belongs to a different campaign&quot;</span><span class="p">)</span>
-
-<span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;</span><span class="si">{</span><span class="n">info</span><span class="o">.</span><span class="n">completed</span><span class="si">}</span><span class="s2"> persisted rows in </span><span class="si">{</span><span class="n">info</span><span class="o">.</span><span class="n">size_bytes</span><span class="si">}</span><span class="s2"> bytes&quot;</span><span class="p">)</span>
-</code></pre></div>
-<p>It returns a frozen <code>CheckpointInfo</code> with these fields:</p>
-<table>
-<thead>
-<tr>
-<th>Field</th>
-<th>Type</th>
-<th>Meaning</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><code>path</code></td>
-<td><code>Path</code></td>
-<td>The supplied checkpoint location</td>
-</tr>
-<tr>
-<td><code>schema_version</code></td>
-<td><code>str</code></td>
-<td>Pyarallel's stored checkpoint schema version</td>
-</tr>
-<tr>
-<td><code>checkpoint_version</code></td>
-<td><code>str \| int \| bytes \| tuple \| None</code></td>
-<td>Decoded semantic token supplied when the run was created</td>
-</tr>
-<tr>
-<td><code>task_signature</code></td>
-<td><code>str</code></td>
-<td>Stored mapped-function identity</td>
-</tr>
-<tr>
-<td><code>completed</code></td>
-<td><code>int</code></td>
-<td>Number of result rows persisted in the inspected SQLite snapshot</td>
-</tr>
-<tr>
-<td><code>size_bytes</code></td>
-<td><code>int</code></td>
-<td>Primary database file size observed before SQLite opens it; excludes WAL/SHM sidecars</td>
-</tr>
-</tbody>
-</table>
-<p>The reader validates the version-2 table shapes, reads metadata and the row
-count in one SQLite snapshot, and never selects <code>results.value</code>. Missing files
-raise <code>FileNotFoundError</code>; malformed, foreign, or unsupported files raise
-<code>CheckpointError</code>.</p>
-<div class="admonition warning">
-<p class="admonition-title">Inspection is not resume validation or total progress</p>
-<p><code>checkpoint_info()</code> reports what the file contains. It does not compare the
-stored signature or version with a live callable, does not know the original
-input total, and cannot prove that results reached an external sink. Treat
-<code>completed</code> as persisted rows, not a percentage or successful-run status.
-SQLite may create or update <code>-wal</code>/<code>-shm</code> sidecars while reading a WAL-mode
-database, even though the database is opened logically read-only.</p>
-</div>
-<h3 id="notes-on-progress-and-unsized-iterables">Notes on Progress and Unsized Iterables<a class="headerlink" href="#notes-on-progress-and-unsized-iterables" title="Permanent link">&para;</a></h3>
-<p>When <code>items</code> has a known length, <code>on_progress(done, total)</code> reports the final
-total.</p>
-<p>When <code>items</code> is unsized (for example a generator) and <code>window_size</code> is set,
-Pyarallel keeps input consumption lazy instead of materializing the full input
-up front. In that mode, <code>total</code> is the number of items discovered so far, not a
-guaranteed final total.</p>
-<hr />
-<h2 id="parallel"><code>@parallel</code><a class="headerlink" href="#parallel" title="Permanent link">&para;</a></h2>
-<p>Decorator that adds <code>.map()</code> for parallel execution. The decorated function <strong>keeps its original signature and return type</strong>.</p>
-<div class="highlight"><pre><span></span><code><span class="nd">@parallel</span><span class="p">(</span><span class="n">workers</span><span class="o">=</span><span class="mi">4</span><span class="p">,</span> <span class="n">executor</span><span class="o">=</span><span class="s2">&quot;thread&quot;</span><span class="p">,</span> <span class="n">rate_limit</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
-          <span class="n">retry</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">timeout</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">window_size</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
-          <span class="n">max_errors</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">on_progress</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">on_result</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">fn</span><span class="p">(</span><span class="n">item</span><span class="p">):</span> <span class="o">...</span>
-</code></pre></div>
-<h3 id="parameters_1">Parameters<a class="headerlink" href="#parameters_1" title="Permanent link">&para;</a></h3>
-<p>Decorator defaults are <em>properties of the function's behavior</em> — "this
-fetcher retries 429s" belongs at the decorator. Any per-call keyword
-overrides them (presence is the sentinel: unpassed inherits, explicit —
-even <code>None</code> — overrides).</p>
-<table>
-<thead>
-<tr>
-<th>Parameter</th>
-<th>Type</th>
-<th>Default</th>
-<th>Description</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><code>workers</code></td>
-<td><code>int \| None</code></td>
-<td><code>None</code></td>
-<td>Default worker count for <code>.map()</code></td>
-</tr>
-<tr>
-<td><code>executor</code></td>
-<td><code>"thread" \| "process" \| "interpreter"</code></td>
-<td><code>"thread"</code></td>
-<td>Default executor type</td>
-</tr>
-<tr>
-<td><code>rate_limit</code></td>
-<td><code>Limiter \| RateLimit \| float \| None</code></td>
-<td><code>None</code></td>
-<td>Default rate limiting</td>
-</tr>
-<tr>
-<td><code>retry</code></td>
-<td><code>Retry \| None</code></td>
-<td><code>None</code></td>
-<td>Default retry policy (v0.10)</td>
-</tr>
-<tr>
-<td><code>timeout</code></td>
-<td><code>float \| None</code></td>
-<td><code>None</code></td>
-<td>Default total timeout for <code>.map()</code>/<code>.starmap()</code> — ignored by <code>.stream()</code> (no total deadline in streaming)</td>
-</tr>
-<tr>
-<td><code>window_size</code></td>
-<td><code>int \| None</code></td>
-<td><code>None</code></td>
-<td>Default admission window</td>
-</tr>
-<tr>
-<td><code>max_errors</code></td>
-<td><code>int \| None</code></td>
-<td><code>None</code></td>
-<td>Default early-abort threshold</td>
-</tr>
-<tr>
-<td><code>on_progress</code></td>
-<td><code>Callable \| None</code></td>
-<td><code>None</code></td>
-<td>Default progress callback</td>
-</tr>
-<tr>
-<td><code>on_result</code></td>
-<td><code>Callable[[ItemResult], None] \| None</code></td>
-<td><code>None</code></td>
-<td>Default live result callback for <code>.map()</code>/<code>.starmap()</code> — ignored by <code>.stream()</code>, which already yields each <code>ItemResult</code></td>
-</tr>
-</tbody>
-</table>
-<p><strong>Deliberately not accepted</strong> (run-scoped, not function-scoped):
-<code>item_key</code> and <code>checkpoint</code>/<code>checkpoint_key</code>/<code>checkpoint_version</code> — identities
-describe the input collection for a particular run, while a checkpoint file
-names a <em>run</em>; two <code>.map()</code> calls sharing a default file would collide
-keys and serve wrong resumes. <code>stop</code> — a token is a campaign latch.
-Pass these per call.</p>
-<h3 id="usage">Usage<a class="headerlink" href="#usage" title="Permanent link">&para;</a></h3>
-<div class="highlight"><pre><span></span><code><span class="nd">@parallel</span><span class="p">(</span><span class="n">workers</span><span class="o">=</span><span class="mi">8</span><span class="p">)</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">fetch</span><span class="p">(</span><span class="n">url</span><span class="p">):</span>
-    <span class="k">return</span> <span class="n">requests</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">url</span><span class="p">)</span><span class="o">.</span><span class="n">json</span><span class="p">()</span>
-
-<span class="c1"># Normal call — returns dict</span>
-<span class="n">data</span> <span class="o">=</span> <span class="n">fetch</span><span class="p">(</span><span class="s2">&quot;http://example.com&quot;</span><span class="p">)</span>
-
-<span class="c1"># Parallel — returns ParallelResult</span>
-<span class="n">results</span> <span class="o">=</span> <span class="n">fetch</span><span class="o">.</span><span class="n">map</span><span class="p">(</span><span class="n">urls</span><span class="p">)</span>
-<span class="n">results</span> <span class="o">=</span> <span class="n">fetch</span><span class="o">.</span><span class="n">map</span><span class="p">(</span><span class="n">urls</span><span class="p">,</span> <span class="n">workers</span><span class="o">=</span><span class="mi">16</span><span class="p">)</span>           <span class="c1"># override workers</span>
-<span class="n">results</span> <span class="o">=</span> <span class="n">fetch</span><span class="o">.</span><span class="n">map</span><span class="p">(</span><span class="n">urls</span><span class="p">,</span> <span class="n">rate_limit</span><span class="o">=</span><span class="mi">100</span><span class="p">)</span>       <span class="c1"># override rate limit</span>
-<span class="n">results</span> <span class="o">=</span> <span class="n">fetch</span><span class="o">.</span><span class="n">map</span><span class="p">(</span><span class="n">urls</span><span class="p">,</span> <span class="n">timeout</span><span class="o">=</span><span class="mf">30.0</span><span class="p">)</span>         <span class="c1"># add timeout</span>
-<span class="n">results</span> <span class="o">=</span> <span class="n">fetch</span><span class="o">.</span><span class="n">map</span><span class="p">(</span><span class="n">urls</span><span class="p">,</span> <span class="n">on_progress</span><span class="o">=</span><span class="n">callback</span><span class="p">)</span> <span class="c1"># add progress</span>
-<span class="n">results</span> <span class="o">=</span> <span class="n">fetch</span><span class="o">.</span><span class="n">map</span><span class="p">(</span><span class="n">urls</span><span class="p">,</span> <span class="n">on_result</span><span class="o">=</span><span class="n">save_result</span><span class="p">)</span> <span class="c1"># handle each completion</span>
-
-<span class="c1"># Bare decorator (uses all defaults)</span>
-<span class="nd">@parallel</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">process</span><span class="p">(</span><span class="n">x</span><span class="p">):</span>
-    <span class="k">return</span> <span class="n">x</span> <span class="o">*</span> <span class="mi">2</span>
-</code></pre></div>
-<h3 id="method-support">Method Support<a class="headerlink" href="#method-support" title="Permanent link">&para;</a></h3>
-<p>Works with instance methods (via descriptor protocol) and static methods:</p>
-<div class="highlight"><pre><span></span><code><span class="k">class</span><span class="w"> </span><span class="nc">Service</span><span class="p">:</span>
-    <span class="nd">@parallel</span><span class="p">(</span><span class="n">workers</span><span class="o">=</span><span class="mi">4</span><span class="p">)</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">process</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">item</span><span class="p">):</span>
-        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">transform</span><span class="p">(</span><span class="n">item</span><span class="p">)</span>
-
-    <span class="nd">@staticmethod</span>
-    <span class="nd">@parallel</span><span class="p">(</span><span class="n">workers</span><span class="o">=</span><span class="mi">4</span><span class="p">)</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">compute</span><span class="p">(</span><span class="n">x</span><span class="p">):</span>
-        <span class="k">return</span> <span class="n">x</span> <span class="o">**</span> <span class="mi">2</span>
-
-<span class="n">svc</span> <span class="o">=</span> <span class="n">Service</span><span class="p">()</span>
-<span class="n">svc</span><span class="o">.</span><span class="n">process</span><span class="o">.</span><span class="n">map</span><span class="p">(</span><span class="n">items</span><span class="p">)</span>          <span class="c1"># instance method</span>
-<span class="n">Service</span><span class="o">.</span><span class="n">compute</span><span class="o">.</span><span class="n">map</span><span class="p">([</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">3</span><span class="p">])</span>  <span class="c1"># static method</span>
-</code></pre></div>
 <hr />
 <h2 id="parallel_starmap"><code>parallel_starmap</code><a class="headerlink" href="#parallel_starmap" title="Permanent link">&para;</a></h2>
-<p>Like <code>parallel_map</code> but unpacks each item as <code>fn(*args)</code> — for functions that take multiple arguments.</p>
-<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">pyarallel</span><span class="w"> </span><span class="kn">import</span> <span class="n">parallel_starmap</span>
-
-<span class="n">results</span> <span class="o">=</span> <span class="n">parallel_starmap</span><span class="p">(</span><span class="n">fn</span><span class="p">,</span> <span class="p">[(</span><span class="n">arg1</span><span class="p">,</span> <span class="n">arg2</span><span class="p">),</span> <span class="p">(</span><span class="n">arg3</span><span class="p">,</span> <span class="n">arg4</span><span class="p">),</span> <span class="o">...</span><span class="p">])</span>
+<!-- docs-check: skip -->
+<div class="highlight"><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">parallel_starmap</span><span class="p">[</span><span class="n">R</span><span class="p">](</span>
+    <span class="n">fn</span><span class="p">:</span> <span class="n">Callable</span><span class="p">[</span><span class="o">...</span><span class="p">,</span> <span class="n">R</span><span class="p">],</span>
+    <span class="n">items</span><span class="p">:</span> <span class="n">Iterable</span><span class="p">[</span><span class="nb">tuple</span><span class="p">[</span><span class="n">Any</span><span class="p">,</span> <span class="o">...</span><span class="p">]],</span>
+    <span class="o">*</span><span class="p">,</span>
+    <span class="n">workers</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">executor</span><span class="p">:</span> <span class="n">Literal</span><span class="p">[</span><span class="s2">&quot;thread&quot;</span><span class="p">,</span> <span class="s2">&quot;process&quot;</span><span class="p">,</span> <span class="s2">&quot;interpreter&quot;</span><span class="p">]</span> <span class="o">=</span> <span class="s2">&quot;thread&quot;</span><span class="p">,</span>
+    <span class="n">rate_limit</span><span class="p">:</span> <span class="n">Limiter</span> <span class="o">|</span> <span class="n">KeyedLimiter</span> <span class="o">|</span> <span class="n">RateLimit</span> <span class="o">|</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">timeout</span><span class="p">:</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">on_progress</span><span class="p">:</span> <span class="n">Callable</span><span class="p">[[</span><span class="nb">int</span><span class="p">,</span> <span class="nb">int</span><span class="p">],</span> <span class="kc">None</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">on_result</span><span class="p">:</span> <span class="n">Callable</span><span class="p">[[</span><span class="n">ItemResult</span><span class="p">[</span><span class="n">R</span><span class="p">]],</span> <span class="kc">None</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">window_size</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">retry</span><span class="p">:</span> <span class="n">Retry</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">item_key</span><span class="p">:</span> <span class="n">Callable</span><span class="p">[[</span><span class="nb">tuple</span><span class="p">[</span><span class="n">Any</span><span class="p">,</span> <span class="o">...</span><span class="p">]],</span> <span class="nb">str</span> <span class="o">|</span> <span class="nb">int</span> <span class="o">|</span> <span class="nb">bytes</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">max_errors</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">stop_on</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">type</span><span class="p">[</span><span class="ne">Exception</span><span class="p">],</span> <span class="o">...</span><span class="p">]</span> <span class="o">|</span> <span class="n">Callable</span><span class="p">[[</span><span class="ne">Exception</span><span class="p">],</span> <span class="nb">bool</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">stop</span><span class="p">:</span> <span class="n">StopToken</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">drain</span><span class="p">:</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">interrupt</span><span class="p">:</span> <span class="n">Literal</span><span class="p">[</span><span class="s2">&quot;raise&quot;</span><span class="p">,</span> <span class="s2">&quot;stop&quot;</span><span class="p">]</span> <span class="o">=</span> <span class="s2">&quot;raise&quot;</span><span class="p">,</span>
+    <span class="n">breaker</span><span class="p">:</span> <span class="n">KeyedBreaker</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">clock</span><span class="p">:</span> <span class="n">Clock</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">max_deferrals</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">12</span><span class="p">,</span>
+    <span class="n">sequential</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
+    <span class="n">worker_init</span><span class="p">:</span> <span class="n">Callable</span><span class="p">[[],</span> <span class="kc">None</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">max_tasks_per_worker</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+<span class="p">)</span> <span class="o">-&gt;</span> <span class="n">ParallelResult</span><span class="p">[</span><span class="n">R</span><span class="p">]</span>
 </code></pre></div>
-<p>Takes the same applicable options as <code>parallel_map</code>, including <code>on_result=</code>
-and <code>item_key=</code>. The key function receives the original source tuple, before
-it is unpacked into <code>fn(*args)</code>.</p>
-<h3 id="examples_1">Examples<a class="headerlink" href="#examples_1" title="Permanent link">&para;</a></h3>
-<div class="highlight"><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">add</span><span class="p">(</span><span class="n">a</span><span class="p">,</span> <span class="n">b</span><span class="p">):</span>
-    <span class="k">return</span> <span class="n">a</span> <span class="o">+</span> <span class="n">b</span>
-
-<span class="n">results</span> <span class="o">=</span> <span class="n">parallel_starmap</span><span class="p">(</span><span class="n">add</span><span class="p">,</span> <span class="p">[(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">),</span> <span class="p">(</span><span class="mi">3</span><span class="p">,</span> <span class="mi">4</span><span class="p">),</span> <span class="p">(</span><span class="mi">5</span><span class="p">,</span> <span class="mi">6</span><span class="p">)])</span>  <span class="c1"># [3, 7, 11]</span>
-
-<span class="c1"># With retry</span>
-<span class="n">results</span> <span class="o">=</span> <span class="n">parallel_starmap</span><span class="p">(</span><span class="n">fetch_with_auth</span><span class="p">,</span> <span class="p">[(</span><span class="n">url</span><span class="p">,</span> <span class="n">token</span><span class="p">)</span> <span class="k">for</span> <span class="n">url</span> <span class="ow">in</span> <span class="n">urls</span><span class="p">],</span>
-                           <span class="n">workers</span><span class="o">=</span><span class="mi">10</span><span class="p">,</span> <span class="n">retry</span><span class="o">=</span><span class="n">Retry</span><span class="p">(</span><span class="n">attempts</span><span class="o">=</span><span class="mi">3</span><span class="p">))</span>
-</code></pre></div>
-<p>Also available as <code>.starmap()</code> on <code>@parallel</code> decorated functions:</p>
-<div class="highlight"><pre><span></span><code><span class="nd">@parallel</span><span class="p">(</span><span class="n">workers</span><span class="o">=</span><span class="mi">4</span><span class="p">)</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">add</span><span class="p">(</span><span class="n">a</span><span class="p">,</span> <span class="n">b</span><span class="p">):</span> <span class="k">return</span> <span class="n">a</span> <span class="o">+</span> <span class="n">b</span>
-
-<span class="n">add</span><span class="o">.</span><span class="n">starmap</span><span class="p">([(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">),</span> <span class="p">(</span><span class="mi">3</span><span class="p">,</span> <span class="mi">4</span><span class="p">)])</span>  <span class="c1"># ParallelResult([3, 7])</span>
-</code></pre></div>
+<p>Like <code>parallel_map</code>, unpacking each tuple in <code>items</code> as <code>fn(*args)</code>. Does not accept <code>checkpoint*</code> (for resumable runs, wrap <code>fn</code> to accept a single argument and call <code>parallel_map</code>).</p>
 <hr />
 <h2 id="parallel_iter"><code>parallel_iter</code><a class="headerlink" href="#parallel_iter" title="Permanent link">&para;</a></h2>
-<p>Streaming version of <code>parallel_map</code> — yields <code>ItemResult</code> in completion order.</p>
-<p>A bounded window of items is in flight at any moment: memory stays
-constant, input is consumed lazily (generators are never materialized),
-and a slow item delays only itself — items behind it keep streaming.</p>
-<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">pyarallel</span><span class="w"> </span><span class="kn">import</span> <span class="n">parallel_iter</span>
-
-<span class="k">for</span> <span class="n">item</span> <span class="ow">in</span> <span class="n">parallel_iter</span><span class="p">(</span><span class="n">fn</span><span class="p">,</span> <span class="n">items</span><span class="p">,</span> <span class="n">workers</span><span class="o">=</span><span class="mi">4</span><span class="p">):</span>
-    <span class="k">if</span> <span class="n">item</span><span class="o">.</span><span class="n">ok</span><span class="p">:</span>
-        <span class="n">db</span><span class="o">.</span><span class="n">save</span><span class="p">(</span><span class="n">item</span><span class="o">.</span><span class="n">value</span><span class="p">)</span>
-    <span class="k">else</span><span class="p">:</span>
-        <span class="n">log_error</span><span class="p">(</span><span class="n">item</span><span class="o">.</span><span class="n">index</span><span class="p">,</span> <span class="n">item</span><span class="o">.</span><span class="n">error</span><span class="p">)</span>
+<!-- docs-check: skip -->
+<div class="highlight"><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">parallel_iter</span><span class="p">[</span><span class="n">T</span><span class="p">,</span> <span class="n">R</span><span class="p">](</span>
+    <span class="n">fn</span><span class="p">:</span> <span class="n">Callable</span><span class="p">[[</span><span class="n">T</span><span class="p">],</span> <span class="n">R</span><span class="p">],</span>
+    <span class="n">items</span><span class="p">:</span> <span class="n">Iterable</span><span class="p">[</span><span class="n">T</span><span class="p">],</span>
+    <span class="o">*</span><span class="p">,</span>
+    <span class="n">workers</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">executor</span><span class="p">:</span> <span class="n">Literal</span><span class="p">[</span><span class="s2">&quot;thread&quot;</span><span class="p">,</span> <span class="s2">&quot;process&quot;</span><span class="p">,</span> <span class="s2">&quot;interpreter&quot;</span><span class="p">]</span> <span class="o">=</span> <span class="s2">&quot;thread&quot;</span><span class="p">,</span>
+    <span class="n">rate_limit</span><span class="p">:</span> <span class="n">Limiter</span> <span class="o">|</span> <span class="n">KeyedLimiter</span> <span class="o">|</span> <span class="n">RateLimit</span> <span class="o">|</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">window_size</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">retry</span><span class="p">:</span> <span class="n">Retry</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">item_key</span><span class="p">:</span> <span class="n">Callable</span><span class="p">[[</span><span class="n">T</span><span class="p">],</span> <span class="nb">str</span> <span class="o">|</span> <span class="nb">int</span> <span class="o">|</span> <span class="nb">bytes</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">ordered</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
+    <span class="n">on_progress</span><span class="p">:</span> <span class="n">Callable</span><span class="p">[[</span><span class="nb">int</span><span class="p">,</span> <span class="nb">int</span><span class="p">],</span> <span class="kc">None</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">max_errors</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">stop_on</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">type</span><span class="p">[</span><span class="ne">Exception</span><span class="p">],</span> <span class="o">...</span><span class="p">]</span> <span class="o">|</span> <span class="n">Callable</span><span class="p">[[</span><span class="ne">Exception</span><span class="p">],</span> <span class="nb">bool</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">stop</span><span class="p">:</span> <span class="n">StopToken</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">clock</span><span class="p">:</span> <span class="n">Clock</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">max_deferrals</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">12</span><span class="p">,</span>
+    <span class="n">sequential</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
+    <span class="n">worker_init</span><span class="p">:</span> <span class="n">Callable</span><span class="p">[[],</span> <span class="kc">None</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">max_tasks_per_worker</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+<span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Iterator</span><span class="p">[</span><span class="n">ItemResult</span><span class="p">[</span><span class="n">R</span><span class="p">]]</span>
 </code></pre></div>
-<h3 id="when-to-use">When to Use<a class="headerlink" href="#when-to-use" title="Permanent link">&para;</a></h3>
-<ul>
-<li><strong><code>parallel_map</code></strong> — results fit in memory, you need <code>ParallelResult</code> features (.ok, .successes(), .failures())</li>
-<li><strong><code>parallel_iter</code></strong> — large-scale processing where results should be consumed and discarded (10M+ items, ETL pipelines, streaming to DB)</li>
-</ul>
-<h3 id="parameters_2">Parameters<a class="headerlink" href="#parameters_2" title="Permanent link">&para;</a></h3>
-<p>Same execution controls as <code>parallel_map</code>, except no total <code>timeout</code>,
-checkpointing, <code>stop</code>, or <code>on_result</code> — the iterator already yields each
-<code>ItemResult</code> as work completes. <code>on_progress</code> remains available.</p>
-<table>
-<thead>
-<tr>
-<th>Parameter</th>
-<th>Type</th>
-<th>Default</th>
-<th>Description</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><code>fn</code></td>
-<td><code>Callable</code></td>
-<td>required</td>
-<td>Function to apply to each item</td>
-</tr>
-<tr>
-<td><code>items</code></td>
-<td><code>Iterable</code></td>
-<td>required</td>
-<td>Any iterable</td>
-</tr>
-<tr>
-<td><code>workers</code></td>
-<td><code>int \| None</code></td>
-<td><code>None</code></td>
-<td>Number of parallel workers (stdlib default when <code>None</code>)</td>
-</tr>
-<tr>
-<td><code>executor</code></td>
-<td><code>"thread" \| "process" \| "interpreter"</code></td>
-<td><code>"thread"</code></td>
-<td>Thread pool, process pool, or (3.14+) sub-interpreter pool — see <a href="#parallel_map">parallel_map</a></td>
-</tr>
-<tr>
-<td><code>rate_limit</code></td>
-<td><code>Limiter \| RateLimit \| float \| None</code></td>
-<td><code>None</code></td>
-<td>Rate limiting</td>
-</tr>
-<tr>
-<td><code>window_size</code></td>
-<td><code>int \| None</code></td>
-<td><code>None</code></td>
-<td>Maximum items in flight (default <code>2 × workers</code>)</td>
-</tr>
-<tr>
-<td><code>retry</code></td>
-<td><code>Retry \| None</code></td>
-<td><code>None</code></td>
-<td>Per-item retry</td>
-</tr>
-<tr>
-<td><code>item_key</code></td>
-<td><code>Callable[[T], str \| int \| bytes] \| None</code></td>
-<td><code>None</code></td>
-<td>Synchronous application identity attached to each yielded <code>ItemResult</code>; duplicate values are allowed</td>
-</tr>
-<tr>
-<td><code>ordered</code></td>
-<td><code>bool</code></td>
-<td><code>False</code></td>
-<td>Yield in input order instead of completion order</td>
-</tr>
-<tr>
-<td><code>on_progress</code></td>
-<td><code>Callable[[int, int], None] \| None</code></td>
-<td><code>None</code></td>
-<td><code>callback(done, total)</code> per completed item</td>
-</tr>
-</tbody>
-</table>
-<div class="admonition note">
-<p class="admonition-title">Changed in v0.5 (streaming) and v0.6 (everywhere)</p>
-<p><code>window_size</code> is an <strong>in-flight bound</strong>, not a chunk size — one
-meaning across every API since v0.6. Earlier versions processed
-chunks with a barrier between them (one slow item stalled the next
-chunk) and materialized the whole input when <code>window_size</code> was
-unset. Neither is true anymore — the default window of <code>2 × workers</code>
-already gives constant memory; raise <code>window_size</code> only to increase
-lookahead.</p>
-</div>
-<h3 id="yields">Yields<a class="headerlink" href="#yields" title="Permanent link">&para;</a></h3>
-<p><code>ItemResult[T]</code> — each item includes <code>.index</code>, <code>.key</code>, <code>.ok</code>, <code>.value</code>, and
-<code>.error</code>.
-Results arrive in <strong>completion order</strong> by default; pass <code>ordered=True</code>
-for input order.</p>
-<h3 id="ordered-streaming">Ordered streaming<a class="headerlink" href="#ordered-streaming" title="Permanent link">&para;</a></h3>
-<p>With <code>ordered=True</code>, completed items that arrive early wait in a reorder
-buffer. The window bounds in-flight <strong>plus</strong> buffered items, so memory
-stays constant even when one slow item holds back the stream — admission
-stalls until it completes (that's backpressure, not a hang).</p>
-<div class="highlight"><pre><span></span><code><span class="k">for</span> <span class="n">item</span> <span class="ow">in</span> <span class="n">parallel_iter</span><span class="p">(</span><span class="n">fetch</span><span class="p">,</span> <span class="n">urls</span><span class="p">,</span> <span class="n">workers</span><span class="o">=</span><span class="mi">8</span><span class="p">,</span> <span class="n">ordered</span><span class="o">=</span><span class="kc">True</span><span class="p">):</span>
-    <span class="nb">print</span><span class="p">(</span><span class="n">item</span><span class="o">.</span><span class="n">index</span><span class="p">)</span>  <span class="c1"># 0, 1, 2, ... regardless of completion order</span>
-</code></pre></div>
-<h3 id="progress">Progress<a class="headerlink" href="#progress" title="Permanent link">&para;</a></h3>
-<p><code>on_progress</code> fires per <strong>completed</strong> item, before its yield — same
-contract as <code>parallel_map</code>. For unsized inputs <code>total</code> is the number of
-items consumed from the source so far.</p>
-<h3 id="stopping-early">Stopping early<a class="headerlink" href="#stopping-early" title="Permanent link">&para;</a></h3>
-<p>Breaking out of the loop stops the engine: nothing new is submitted and
-not-yet-started tasks are cancelled. Tasks already running in a worker
-thread or process cannot be interrupted and finish in the background
-(at most one window's worth).</p>
-<p>Also available as <code>.stream()</code> on <code>@parallel</code> decorated functions:</p>
-<div class="highlight"><pre><span></span><code><span class="nd">@parallel</span><span class="p">(</span><span class="n">workers</span><span class="o">=</span><span class="mi">8</span><span class="p">)</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">process</span><span class="p">(</span><span class="n">item</span><span class="p">):</span> <span class="o">...</span>
-
-<span class="k">for</span> <span class="n">item</span> <span class="ow">in</span> <span class="n">process</span><span class="o">.</span><span class="n">stream</span><span class="p">(</span><span class="n">huge_list</span><span class="p">):</span>
-    <span class="k">if</span> <span class="n">item</span><span class="o">.</span><span class="n">ok</span><span class="p">:</span>
-        <span class="n">db</span><span class="o">.</span><span class="n">save</span><span class="p">(</span><span class="n">item</span><span class="o">.</span><span class="n">value</span><span class="p">)</span>
-    <span class="k">else</span><span class="p">:</span>
-        <span class="n">log_error</span><span class="p">(</span><span class="n">item</span><span class="o">.</span><span class="n">index</span><span class="p">,</span> <span class="n">item</span><span class="o">.</span><span class="n">error</span><span class="p">)</span>
-</code></pre></div>
+<p>Stream <code>ItemResult[R]</code> values in completion order (or input order with <code>ordered=True</code>) at constant memory.</p>
 <hr />
-<h2 id="itemresult"><code>ItemResult</code><a class="headerlink" href="#itemresult" title="Permanent link">&para;</a></h2>
-<p>Single streaming result item returned by <code>parallel_iter</code>, <code>async_parallel_iter</code>,
-and <code>.stream()</code>.</p>
-<h3 id="properties">Properties<a class="headerlink" href="#properties" title="Permanent link">&para;</a></h3>
+<h2 id="parallel"><code>@parallel</code><a class="headerlink" href="#parallel" title="Permanent link">&para;</a></h2>
+<!-- docs-check: skip -->
+<div class="highlight"><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">parallel</span><span class="p">(</span>
+    <span class="n">fn</span><span class="p">:</span> <span class="n">Callable</span><span class="p">[</span><span class="o">...</span><span class="p">,</span> <span class="n">Any</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="o">*</span><span class="p">,</span>
+    <span class="n">workers</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">executor</span><span class="p">:</span> <span class="n">Literal</span><span class="p">[</span><span class="s2">&quot;thread&quot;</span><span class="p">,</span> <span class="s2">&quot;process&quot;</span><span class="p">,</span> <span class="s2">&quot;interpreter&quot;</span><span class="p">]</span> <span class="o">=</span> <span class="s2">&quot;thread&quot;</span><span class="p">,</span>
+    <span class="n">rate_limit</span><span class="p">:</span> <span class="n">Limiter</span> <span class="o">|</span> <span class="n">KeyedLimiter</span> <span class="o">|</span> <span class="n">RateLimit</span> <span class="o">|</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">retry</span><span class="p">:</span> <span class="n">Retry</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">timeout</span><span class="p">:</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">drain</span><span class="p">:</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">interrupt</span><span class="p">:</span> <span class="n">Literal</span><span class="p">[</span><span class="s2">&quot;raise&quot;</span><span class="p">,</span> <span class="s2">&quot;stop&quot;</span><span class="p">]</span> <span class="o">=</span> <span class="s2">&quot;raise&quot;</span><span class="p">,</span>
+    <span class="n">breaker</span><span class="p">:</span> <span class="n">KeyedBreaker</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">clock</span><span class="p">:</span> <span class="n">Clock</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">max_deferrals</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">12</span><span class="p">,</span>
+    <span class="n">window_size</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">max_errors</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">stop_on</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">type</span><span class="p">[</span><span class="ne">Exception</span><span class="p">],</span> <span class="o">...</span><span class="p">]</span> <span class="o">|</span> <span class="n">Callable</span><span class="p">[[</span><span class="ne">Exception</span><span class="p">],</span> <span class="nb">bool</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">on_progress</span><span class="p">:</span> <span class="n">Callable</span><span class="p">[[</span><span class="nb">int</span><span class="p">,</span> <span class="nb">int</span><span class="p">],</span> <span class="kc">None</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">on_result</span><span class="p">:</span> <span class="n">Callable</span><span class="p">[[</span><span class="n">ItemResult</span><span class="p">[</span><span class="n">Any</span><span class="p">]],</span> <span class="kc">None</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+<span class="p">)</span>
+</code></pre></div>
+<p>Decorate a function or method to attach <code>.map(items, **overrides)</code>, <code>.starmap(items, **overrides)</code>, and <code>.stream(items, **overrides)</code> while leaving ordinary calls (<code>fn(x)</code>) unchanged.</p>
+<hr />
+<h2 id="parallelresult"><code>ParallelResult</code><a class="headerlink" href="#parallelresult" title="Permanent link">&para;</a></h2>
+<p>Returned by <code>parallel_map</code>, <code>parallel_starmap</code>, <code>async_parallel_map</code>, and <code>async_parallel_starmap</code>.</p>
 <table>
 <thead>
 <tr>
 <th>Member</th>
-<th>Returns</th>
+<th>Type</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>.ok</code></td>
+<td><code>bool</code></td>
+<td><code>True</code> only when <code>status is RunStatus.COMPLETED</code> and zero items failed</td>
+</tr>
+<tr>
+<td><code>.status</code></td>
+<td><code>RunStatus</code></td>
+<td>Terminal run status: <code>COMPLETED</code>, <code>TIMED_OUT</code>, <code>ABORTED</code>, or <code>CANCELLED</code></td>
+</tr>
+<tr>
+<td><code>.complete</code></td>
+<td><code>bool</code></td>
+<td><code>True</code> iff <code>status is RunStatus.COMPLETED</code> (even if some items failed)</td>
+</tr>
+<tr>
+<td><code>.timed_out</code></td>
+<td><code>bool</code></td>
+<td><code>True</code> iff <code>status is RunStatus.TIMED_OUT</code></td>
+</tr>
+<tr>
+<td><code>.aborted</code></td>
+<td><code>bool</code></td>
+<td><code>True</code> iff <code>status is RunStatus.ABORTED</code></td>
+</tr>
+<tr>
+<td><code>.stop_error</code></td>
+<td><code>Exception \| None</code></td>
+<td>Triggering exception when aborted by <code>stop_on=</code>; otherwise <code>None</code></td>
+</tr>
+<tr>
+<td><code>.values()</code></td>
+<td><code>list[R]</code></td>
+<td>All values in input order; raises <code>TimeoutError</code> / <code>Aborted</code> / <code>Cancelled</code> on truncation, or <code>ExceptionGroup</code> if any item failed</td>
+</tr>
+<tr>
+<td><code>.ok_values()</code></td>
+<td><code>list[R]</code></td>
+<td>Explicit opt-in to partial results: values of succeeded items in input order</td>
+</tr>
+<tr>
+<td><code>.successes()</code></td>
+<td><code>list[tuple[int, R]]</code></td>
+<td><code>(index, value)</code> pairs for succeeded items</td>
+</tr>
+<tr>
+<td><code>.failures()</code></td>
+<td><code>list[tuple[int, Exception]]</code></td>
+<td><code>(index, error)</code> pairs for all non-ok items</td>
+</tr>
+<tr>
+<td><code>.deferred()</code></td>
+<td><code>list[tuple[int, Deferred]]</code></td>
+<td><code>(index, Deferred)</code> pairs for items still deferred when the run ended</td>
+</tr>
+<tr>
+<td><code>.skipped()</code></td>
+<td><code>list[tuple[int, Skipped]]</code></td>
+<td><code>(index, Skipped)</code> pairs for items skipped by an open <code>KeyedBreaker</code></td>
+</tr>
+<tr>
+<td><code>.item_results()</code></td>
+<td><code>list[ItemResult[R]]</code></td>
+<td>Full <code>ItemResult</code> receipts (including <code>key</code>, <code>attempts</code>, <code>duration</code>)</td>
+</tr>
+<tr>
+<td><code>.raise_on_failure()</code></td>
+<td><code>None</code></td>
+<td>Raises <code>ExceptionGroup</code> if <code>.failures()</code> is non-empty (does not raise on a truncated unsized run with zero failed items — use <code>.values()</code> to fail on any truncation)</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="itemresult"><code>ItemResult</code><a class="headerlink" href="#itemresult" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Attribute</th>
+<th>Type</th>
 <th>Description</th>
 </tr>
 </thead>
@@ -3374,228 +2423,70 @@ and <code>.stream()</code>.</p>
 <tr>
 <td><code>.index</code></td>
 <td><code>int</code></td>
-<td>Original input index</td>
-</tr>
-<tr>
-<td><code>.key</code></td>
-<td><code>str \| int \| bytes \| None</code></td>
-<td>Optional application identity supplied by <code>item_key=</code> (or inherited from <code>checkpoint_key=</code>). Does not affect ordering</td>
+<td>0-based position in the input iterable</td>
 </tr>
 <tr>
 <td><code>.ok</code></td>
 <td><code>bool</code></td>
-<td><code>True</code> when this item succeeded</td>
+<td><code>True</code> if the item succeeded</td>
 </tr>
 <tr>
 <td><code>.value</code></td>
-<td><code>T \| None</code></td>
-<td>Result value for successful items. May legitimately be <code>None</code></td>
+<td><code>R \| None</code></td>
+<td>Result value (<code>None</code> if not <code>.ok</code>; check <code>.ok</code> or <code>.error</code> first)</td>
 </tr>
 <tr>
 <td><code>.error</code></td>
 <td><code>Exception \| None</code></td>
-<td>Exception for failed items</td>
+<td>Exception if failed, else <code>None</code></td>
 </tr>
 <tr>
 <td><code>.attempts</code></td>
 <td><code>int</code></td>
-<td>Attempts actually made (<code>1</code> = no retry needed)</td>
+<td>Number of attempts executed (<code>0</code> for checkpoint hits, skipped, or starved/deferred)</td>
 </tr>
 <tr>
 <td><code>.duration</code></td>
 <td><code>float</code></td>
-<td>Seconds from the start of the first attempt to the final outcome — <strong>including</strong> retry backoff sleeps, <strong>excluding</strong> queue wait</td>
+<td>Wall/clock seconds spent executing the item</td>
+</tr>
+<tr>
+<td><code>.key</code></td>
+<td><code>str \| int \| bytes \| None</code></td>
+<td>Application key from <code>item_key=</code> (or <code>checkpoint_key=</code>)</td>
 </tr>
 </tbody>
 </table>
-<h3 id="invariant">Invariant<a class="headerlink" href="#invariant" title="Permanent link">&para;</a></h3>
-<p>Exactly one of <code>.value</code> or <code>.error</code> is set. Success and failure are explicit.</p>
-<h3 id="accounting-example">Accounting example<a class="headerlink" href="#accounting-example" title="Permanent link">&para;</a></h3>
-<div class="highlight"><pre><span></span><code><span class="k">for</span> <span class="n">item</span> <span class="ow">in</span> <span class="n">parallel_iter</span><span class="p">(</span><span class="n">fetch</span><span class="p">,</span> <span class="n">urls</span><span class="p">,</span> <span class="n">workers</span><span class="o">=</span><span class="mi">8</span><span class="p">,</span> <span class="n">retry</span><span class="o">=</span><span class="n">Retry</span><span class="p">(</span><span class="n">attempts</span><span class="o">=</span><span class="mi">3</span><span class="p">)):</span>
-    <span class="n">metrics</span><span class="o">.</span><span class="n">observe</span><span class="p">(</span><span class="n">latency</span><span class="o">=</span><span class="n">item</span><span class="o">.</span><span class="n">duration</span><span class="p">,</span> <span class="n">retries</span><span class="o">=</span><span class="n">item</span><span class="o">.</span><span class="n">attempts</span> <span class="o">-</span> <span class="mi">1</span><span class="p">)</span>
-</code></pre></div>
-<h3 id="example">Example<a class="headerlink" href="#example" title="Permanent link">&para;</a></h3>
-<div class="highlight"><pre><span></span><code><span class="k">for</span> <span class="n">item</span> <span class="ow">in</span> <span class="n">parallel_iter</span><span class="p">(</span><span class="n">process</span><span class="p">,</span> <span class="n">items</span><span class="p">,</span> <span class="n">workers</span><span class="o">=</span><span class="mi">4</span><span class="p">):</span>
-    <span class="k">if</span> <span class="n">item</span><span class="o">.</span><span class="n">ok</span><span class="p">:</span>
-        <span class="n">handle</span><span class="p">(</span><span class="n">item</span><span class="o">.</span><span class="n">index</span><span class="p">,</span> <span class="n">item</span><span class="o">.</span><span class="n">value</span><span class="p">)</span>
-    <span class="k">else</span><span class="p">:</span>
-        <span class="n">log</span><span class="p">(</span><span class="n">item</span><span class="o">.</span><span class="n">index</span><span class="p">,</span> <span class="n">item</span><span class="o">.</span><span class="n">error</span><span class="p">)</span>
-</code></pre></div>
 <hr />
-<h2 id="parallelresult"><code>ParallelResult</code><a class="headerlink" href="#parallelresult" title="Permanent link">&para;</a></h2>
-<p>Container for parallel execution results. Behaves like a <code>list</code> when the
-run completed and all tasks succeeded. Provides structured access
-otherwise.</p>
-<p><code>.status</code> (a <code>RunStatus</code>: <code>COMPLETED</code> / <code>TIMED_OUT</code> / <code>ABORTED</code>) reports
-how the run <em>ended</em> — the reliable signal when per-item markers can't
-carry it: an unsized input that hits <code>timeout=</code> returns only the items
-actually pulled (possibly all successes), and the status is what
-distinguishes that truncation from a completed run. Since v0.8, <strong>a
-truncated run is never <code>ok</code></strong> and its "whole result" accessors —
-<code>.values()</code>, iteration, indexing — raise (<code>TimeoutError</code> / <code>Aborted</code>)
-instead of quietly returning a partial list. Use <code>.successes()</code> /
-<code>.ok_values()</code> to consume partial results deliberately.</p>
-<h3 id="properties-and-methods">Properties and Methods<a class="headerlink" href="#properties-and-methods" title="Permanent link">&para;</a></h3>
-<table>
-<thead>
-<tr>
-<th>Member</th>
-<th>Returns</th>
-<th>Description</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><code>.ok</code></td>
-<td><code>bool</code></td>
-<td><code>True</code> when the run <strong>completed</strong> and every task succeeded</td>
-</tr>
-<tr>
-<td><code>.status</code></td>
-<td><code>RunStatus</code></td>
-<td>How the run ended: <code>COMPLETED</code>, <code>TIMED_OUT</code>, or <code>ABORTED</code></td>
-</tr>
-<tr>
-<td><code>.complete</code></td>
-<td><code>bool</code></td>
-<td>Source exhausted, every item resolved — independent of failures: a run can be complete and not ok</td>
-</tr>
-<tr>
-<td><code>.timed_out</code></td>
-<td><code>bool</code></td>
-<td>Derived: <code>status is RunStatus.TIMED_OUT</code></td>
-</tr>
-<tr>
-<td><code>.aborted</code></td>
-<td><code>bool</code></td>
-<td>Derived: <code>status is RunStatus.ABORTED</code></td>
-</tr>
-<tr>
-<td><code>.values()</code></td>
-<td><code>list[R]</code></td>
-<td>All results in order. Raises <code>TimeoutError</code>/<code>Aborted</code> on truncation (checked first), <code>ExceptionGroup</code> on failure</td>
-</tr>
-<tr>
-<td><code>.ok_values()</code></td>
-<td><code>list[R]</code></td>
-<td>Values of successful tasks only, in input order. Never raises</td>
-</tr>
-<tr>
-<td><code>.successes()</code></td>
-<td><code>list[tuple[int, R]]</code></td>
-<td><code>(index, value)</code> for each success</td>
-</tr>
-<tr>
-<td><code>.failures()</code></td>
-<td><code>list[tuple[int, Exception]]</code></td>
-<td><code>(index, exception)</code> for each failure</td>
-</tr>
-<tr>
-<td><code>.item_results()</code></td>
-<td><code>list[ItemResult[R]]</code></td>
-<td>Every item as an <code>ItemResult</code> (index/key/value/error/<strong>attempts/duration</strong>), input order. Never raises. The collected mirror of streaming <code>ItemResult</code>. Checkpoint hits and truncation placeholders carry <code>attempts=0, duration=0.0</code> (nothing ran this run)</td>
-</tr>
-<tr>
-<td><code>.raise_on_failure()</code></td>
-<td><code>None</code></td>
-<td>Raises <code>ExceptionGroup</code> if any task failed; each sub-exception carries its item index as a PEP 678 note (<code>except*</code> matching untouched)</td>
-</tr>
-<tr>
-<td><code>len(result)</code></td>
-<td><code>int</code></td>
-<td>Number of tasks with a result entry</td>
-</tr>
-<tr>
-<td><code>result[i]</code></td>
-<td><code>R</code></td>
-<td>Index into values (raises on failure/truncation)</td>
-</tr>
-<tr>
-<td><code>list(result)</code></td>
-<td><code>list[R]</code></td>
-<td>Iterate values (raises on failure/truncation)</td>
-</tr>
-<tr>
-<td><code>bool(result)</code></td>
-<td><code>bool</code></td>
-<td><code>True</code> if any tasks were submitted</td>
-</tr>
-</tbody>
-</table>
-<h3 id="example_1">Example<a class="headerlink" href="#example_1" title="Permanent link">&para;</a></h3>
-<div class="highlight"><pre><span></span><code><span class="n">result</span> <span class="o">=</span> <span class="n">parallel_map</span><span class="p">(</span><span class="n">process</span><span class="p">,</span> <span class="n">items</span><span class="p">,</span> <span class="n">workers</span><span class="o">=</span><span class="mi">4</span><span class="p">)</span>
-
-<span class="k">if</span> <span class="n">result</span><span class="o">.</span><span class="n">ok</span><span class="p">:</span>
-    <span class="k">for</span> <span class="n">value</span> <span class="ow">in</span> <span class="n">result</span><span class="p">:</span>
-        <span class="nb">print</span><span class="p">(</span><span class="n">value</span><span class="p">)</span>
-<span class="k">else</span><span class="p">:</span>
-    <span class="n">good</span> <span class="o">=</span> <span class="n">result</span><span class="o">.</span><span class="n">ok_values</span><span class="p">()</span>          <span class="c1"># just the values that succeeded</span>
-    <span class="k">for</span> <span class="n">idx</span><span class="p">,</span> <span class="n">error</span> <span class="ow">in</span> <span class="n">result</span><span class="o">.</span><span class="n">failures</span><span class="p">():</span>
-        <span class="n">log</span><span class="p">(</span><span class="n">idx</span><span class="p">,</span> <span class="n">error</span><span class="p">)</span>
-</code></pre></div>
-<hr />
-<h2 id="ratelimit"><code>RateLimit</code><a class="headerlink" href="#ratelimit" title="Permanent link">&para;</a></h2>
-<p>Immutable rate limit specification.</p>
-<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">pyarallel</span><span class="w"> </span><span class="kn">import</span> <span class="n">RateLimit</span>
-
-<span class="n">rate</span> <span class="o">=</span> <span class="n">RateLimit</span><span class="p">(</span><span class="n">count</span><span class="p">,</span> <span class="n">per</span><span class="o">=</span><span class="s2">&quot;second&quot;</span><span class="p">,</span> <span class="n">burst</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
-</code></pre></div>
-<table>
-<thead>
-<tr>
-<th>Parameter</th>
-<th>Type</th>
-<th>Default</th>
-<th>Description</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><code>count</code></td>
-<td><code>float</code></td>
-<td>required</td>
-<td>Operations allowed per interval</td>
-</tr>
-<tr>
-<td><code>per</code></td>
-<td><code>"second" \| "minute" \| "hour"</code></td>
-<td><code>"second"</code></td>
-<td>Time interval</td>
-</tr>
-<tr>
-<td><code>burst</code></td>
-<td><code>int</code></td>
-<td><code>1</code></td>
-<td>Token-bucket capacity: calls that may fire immediately before the sustained rate applies</td>
-</tr>
-</tbody>
-</table>
-<h3 id="property">Property<a class="headerlink" href="#property" title="Permanent link">&para;</a></h3>
+<h2 id="runstatus-outcome-exceptions"><code>RunStatus</code> &amp; Outcome Exceptions<a class="headerlink" href="#runstatus-outcome-exceptions" title="Permanent link">&para;</a></h2>
 <ul>
-<li><code>per_second</code> → <code>float</code>: Rate converted to operations per second</li>
+<li><strong><code>RunStatus</code></strong> (<code>Enum</code>): <code>COMPLETED</code>, <code>TIMED_OUT</code>, <code>ABORTED</code>, <code>CANCELLED</code>.</li>
+<li><strong><code>Aborted(RuntimeError)</code></strong>: marks unstarted items when a run stops via <code>max_errors=</code> or <code>stop_on=</code>.</li>
+<li><strong><code>Cancelled(RuntimeError)</code></strong>: marks unstarted items when a run stops via <code>StopToken</code>, <code>interrupt="stop"</code>, or <code>current_run().stop()</code>.</li>
+<li><strong><code>Skipped(RuntimeError)</code></strong>: marks items skipped because their key's <code>KeyedBreaker</code> circuit is open (<code>.key</code> attribute).</li>
+<li><strong><code>CheckpointError(RuntimeError)</code></strong>: raised on checkpoint identity/version mismatch, duplicate <code>checkpoint_key</code>, or unpicklable values.</li>
+<li><strong><code>Defer</code> / <code>Deferred</code> / <code>Starved</code></strong>: see <a href="../control-and-testing/#defer-deferred-starved">Control, Context &amp; Testing</a>.</li>
 </ul>
-<h3 id="examples_2">Examples<a class="headerlink" href="#examples_2" title="Permanent link">&para;</a></h3>
-<div class="highlight"><pre><span></span><code><span class="n">RateLimit</span><span class="p">(</span><span class="mi">10</span><span class="p">)</span>                        <span class="c1"># 10 per second, evenly spaced</span>
-<span class="n">RateLimit</span><span class="p">(</span><span class="mi">100</span><span class="p">,</span> <span class="s2">&quot;minute&quot;</span><span class="p">)</span>             <span class="c1"># 100 per minute, evenly spaced</span>
-<span class="n">RateLimit</span><span class="p">(</span><span class="mi">100</span><span class="p">,</span> <span class="s2">&quot;minute&quot;</span><span class="p">,</span> <span class="n">burst</span><span class="o">=</span><span class="mi">20</span><span class="p">)</span>   <span class="c1"># up to 20 at once, then refill pace</span>
-</code></pre></div>
-<p>To share one budget across several calls or functions, wrap the spec in a
-<a href="../rate-limiting/#sharing-one-budget-limiter"><code>Limiter</code></a>.</p>
-<p>Or use the shorthand — pass a number directly to <code>rate_limit=</code>:</p>
-<div class="highlight"><pre><span></span><code><span class="n">parallel_map</span><span class="p">(</span><span class="n">fn</span><span class="p">,</span> <span class="n">items</span><span class="p">,</span> <span class="n">rate_limit</span><span class="o">=</span><span class="mi">10</span><span class="p">)</span>  <span class="c1"># same as RateLimit(10)</span>
-</code></pre></div>
 <hr />
 <h2 id="retry"><code>Retry</code><a class="headerlink" href="#retry" title="Permanent link">&para;</a></h2>
-<p>Immutable per-item retry configuration. Retries happen inside each worker — only the failing item is retried, not the whole batch.</p>
-<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">pyarallel</span><span class="w"> </span><span class="kn">import</span> <span class="n">Retry</span>
-
-<span class="n">retry</span> <span class="o">=</span> <span class="n">Retry</span><span class="p">(</span><span class="n">attempts</span><span class="o">=</span><span class="mi">3</span><span class="p">,</span> <span class="n">backoff</span><span class="o">=</span><span class="mf">1.0</span><span class="p">)</span>
+<!-- docs-check: skip -->
+<div class="highlight"><pre><span></span><code><span class="nd">@dataclass</span><span class="p">(</span><span class="n">frozen</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">Retry</span><span class="p">:</span>
+    <span class="n">attempts</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">3</span>
+    <span class="n">backoff</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">1.0</span>
+    <span class="n">max_delay</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">60.0</span>
+    <span class="n">jitter</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span>
+    <span class="n">on</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">type</span><span class="p">[</span><span class="ne">Exception</span><span class="p">],</span> <span class="o">...</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="n">retry_if</span><span class="p">:</span> <span class="n">Callable</span><span class="p">[[</span><span class="ne">Exception</span><span class="p">],</span> <span class="nb">bool</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="n">wait_from</span><span class="p">:</span> <span class="n">Callable</span><span class="p">[[</span><span class="ne">Exception</span><span class="p">],</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="n">throttle_if</span><span class="p">:</span> <span class="n">Callable</span><span class="p">[[</span><span class="ne">Exception</span><span class="p">],</span> <span class="nb">bool</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="n">max_server_wait</span><span class="p">:</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="mf">600.0</span>
+    <span class="n">clock</span><span class="p">:</span> <span class="n">Clock</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
 </code></pre></div>
 <table>
 <thead>
 <tr>
 <th>Parameter</th>
-<th>Type</th>
 <th>Default</th>
 <th>Description</th>
 </tr>
@@ -3603,182 +2494,72 @@ instead of quietly returning a partial list. Use <code>.successes()</code> /
 <tbody>
 <tr>
 <td><code>attempts</code></td>
-<td><code>int</code></td>
 <td><code>3</code></td>
-<td>Total attempts (1 = no retry, 3 = up to 2 retries)</td>
+<td>Total attempts including the initial try (<code>&gt;= 1</code>)</td>
 </tr>
 <tr>
 <td><code>backoff</code></td>
-<td><code>float</code></td>
 <td><code>1.0</code></td>
-<td>Base delay for exponential backoff</td>
+<td>Base exponential delay in seconds (<code>backoff * 2**(attempt-1)</code>)</td>
 </tr>
 <tr>
 <td><code>max_delay</code></td>
-<td><code>float</code></td>
 <td><code>60.0</code></td>
-<td>Maximum sleep between retries</td>
+<td>Upper bound on exponential backoff delay</td>
 </tr>
 <tr>
 <td><code>jitter</code></td>
-<td><code>bool</code></td>
 <td><code>True</code></td>
-<td>Randomize delays to avoid retry bursts</td>
+<td>±50% multiplicative jitter (<code>0.5×</code> to <code>1.5×</code>) on computed backoff delays</td>
 </tr>
 <tr>
 <td><code>on</code></td>
-<td><code>tuple[type[Exception], ...] \| None</code></td>
 <td><code>None</code></td>
-<td>Retry only these exception types. <code>None</code> means retry all exceptions</td>
+<td>Tuple of exception types to retry (<code>None</code> retries any <code>Exception</code>)</td>
 </tr>
 <tr>
 <td><code>retry_if</code></td>
-<td><code>Callable[[Exception], bool] \| None</code></td>
 <td><code>None</code></td>
-<td>Predicate on the exception instance. Both <code>on</code> and <code>retry_if</code> must pass</td>
+<td>Additional predicate <code>fn(exc) -&gt; bool</code></td>
 </tr>
 <tr>
 <td><code>wait_from</code></td>
-<td><code>Callable[[Exception], float \| None] \| None</code></td>
 <td><code>None</code></td>
-<td>Extract a server-mandated wait in seconds (e.g. <code>Retry-After</code>). <code>None</code> falls back to backoff</td>
+<td>Extract server-requested wait in seconds; pauses the shared <code>Limiter</code> / <code>KeyedLimiter</code></td>
+</tr>
+<tr>
+<td><code>throttle_if</code></td>
+<td><code>None</code></td>
+<td>Predicate marking an error as a throttle signal for <code>Limiter(..., adaptive=True)</code></td>
 </tr>
 <tr>
 <td><code>max_server_wait</code></td>
-<td><code>float \| None</code></td>
 <td><code>600.0</code></td>
-<td>Ceiling on honored server waits — a malformed <code>Retry-After: 86400</code> must not pin a worker for a day. <code>None</code> trusts the server unconditionally</td>
-</tr>
-</tbody>
-</table>
-<h3 id="backoff-behavior">Backoff Behavior<a class="headerlink" href="#backoff-behavior" title="Permanent link">&para;</a></h3>
-<p>With <code>backoff=1.0</code>, <code>attempts=3</code>, and the default exponential logic:</p>
-<ul>
-<li>Attempt 1: immediate</li>
-<li>Attempt 2: sleep 1.0s, then retry</li>
-<li>Attempt 3: sleep 2.0s, then retry</li>
-</ul>
-<p>The actual delay formula is <code>min(backoff * 2^attempt, max_delay)</code>, optionally
-multiplied by jitter.</p>
-<h3 id="examples_3">Examples<a class="headerlink" href="#examples_3" title="Permanent link">&para;</a></h3>
-<div class="highlight"><pre><span></span><code><span class="c1"># Basic retry — 3 attempts, exponential backoff starting at 1s</span>
-<span class="n">results</span> <span class="o">=</span> <span class="n">parallel_map</span><span class="p">(</span><span class="n">fetch</span><span class="p">,</span> <span class="n">urls</span><span class="p">,</span> <span class="n">retry</span><span class="o">=</span><span class="n">Retry</span><span class="p">())</span>
-
-<span class="c1"># Retry only transient network failures</span>
-<span class="n">results</span> <span class="o">=</span> <span class="n">parallel_map</span><span class="p">(</span>
-    <span class="n">fetch</span><span class="p">,</span>
-    <span class="n">urls</span><span class="p">,</span>
-    <span class="n">retry</span><span class="o">=</span><span class="n">Retry</span><span class="p">(</span><span class="n">on</span><span class="o">=</span><span class="p">(</span><span class="ne">ConnectionError</span><span class="p">,</span> <span class="ne">TimeoutError</span><span class="p">)),</span>
-<span class="p">)</span>
-
-<span class="c1"># Retry with custom caps and deterministic delays</span>
-<span class="n">results</span> <span class="o">=</span> <span class="n">parallel_map</span><span class="p">(</span>
-    <span class="n">fetch</span><span class="p">,</span>
-    <span class="n">urls</span><span class="p">,</span>
-    <span class="n">retry</span><span class="o">=</span><span class="n">Retry</span><span class="p">(</span><span class="n">attempts</span><span class="o">=</span><span class="mi">5</span><span class="p">,</span> <span class="n">backoff</span><span class="o">=</span><span class="mf">0.5</span><span class="p">,</span> <span class="n">max_delay</span><span class="o">=</span><span class="mf">5.0</span><span class="p">,</span> <span class="n">jitter</span><span class="o">=</span><span class="kc">False</span><span class="p">),</span>
-<span class="p">)</span>
-
-<span class="c1"># Retry + rate limit + batch — the full production stack</span>
-<span class="n">results</span> <span class="o">=</span> <span class="n">parallel_map</span><span class="p">(</span>
-    <span class="n">call_api</span><span class="p">,</span> <span class="n">ids</span><span class="p">,</span>
-    <span class="n">workers</span><span class="o">=</span><span class="mi">10</span><span class="p">,</span>
-    <span class="n">rate_limit</span><span class="o">=</span><span class="n">RateLimit</span><span class="p">(</span><span class="mi">100</span><span class="p">,</span> <span class="s2">&quot;minute&quot;</span><span class="p">),</span>
-    <span class="n">retry</span><span class="o">=</span><span class="n">Retry</span><span class="p">(</span><span class="n">attempts</span><span class="o">=</span><span class="mi">3</span><span class="p">,</span> <span class="n">backoff</span><span class="o">=</span><span class="mf">1.0</span><span class="p">),</span>
-    <span class="n">window_size</span><span class="o">=</span><span class="mi">500</span><span class="p">,</span>
-<span class="p">)</span>
-</code></pre></div>
-<h3 id="retryfor_http-the-prewired-http-policy"><code>Retry.for_http()</code> — the prewired HTTP policy<a class="headerlink" href="#retryfor_http-the-prewired-http-policy" title="Permanent link">&para;</a></h3>
-<p>The 429/<code>Retry-After</code> dance is one call (v0.9):</p>
-<div class="highlight"><pre><span></span><code><span class="n">results</span> <span class="o">=</span> <span class="n">parallel_map</span><span class="p">(</span>
-    <span class="n">call_api</span><span class="p">,</span> <span class="n">ids</span><span class="p">,</span>
-    <span class="n">rate_limit</span><span class="o">=</span><span class="n">limiter</span><span class="p">,</span>   <span class="c1"># a shared Limiter</span>
-    <span class="n">retry</span><span class="o">=</span><span class="n">Retry</span><span class="o">.</span><span class="n">for_http</span><span class="p">(</span><span class="n">on</span><span class="o">=</span><span class="p">(</span><span class="n">httpx</span><span class="o">.</span><span class="n">HTTPStatusError</span><span class="p">,)),</span>
-<span class="p">)</span>
-</code></pre></div>
-<table>
-<thead>
-<tr>
-<th>Parameter</th>
-<th>Type</th>
-<th>Default</th>
-<th>Description</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><code>on</code></td>
-<td><code>tuple[type[Exception], ...]</code></td>
-<td>required</td>
-<td>Exception types to consider</td>
+<td>Cap on <code>wait_from</code> delays (<code>None</code> for uncapped)</td>
 </tr>
 <tr>
-<td><code>statuses</code></td>
-<td><code>set[int]</code></td>
-<td><code>{429, 503}</code></td>
-<td>Retry only these HTTP statuses. Members of <code>on</code> carrying no status (connection errors) are always retried</td>
-</tr>
-<tr>
-<td><code>response</code></td>
-<td><code>Callable[[Exception], Any] \| None</code></td>
+<td><code>clock</code></td>
 <td><code>None</code></td>
-<td>How to find the response. Default duck-types: <code>exc.response</code> when present (httpx, requests), else the exception itself (aiohttp)</td>
-</tr>
-<tr>
-<td><code>attempts</code> / <code>backoff</code> / <code>max_delay</code> / <code>jitter</code> / <code>max_server_wait</code></td>
-<td>—</td>
-<td>as <code>Retry</code></td>
-<td>Passed through</td>
+<td>Custom <code>Clock</code> (e.g. <code>FakeClock</code>) for virtual-time backoff</td>
 </tr>
 </tbody>
 </table>
-<p>What it handles that hand-rolls routinely get wrong:</p>
-<ul>
-<li><strong>Both <code>Retry-After</code> dialects</strong> — numeric seconds <em>and</em> HTTP-date
-  (<code>Retry-After: Fri, 10 Jul 2026 08:00:00 GMT</code>). Homemade parsers hit
-  the date form and either crash or retry instantly — a stampede.</li>
-<li><strong>Malformed values fall back</strong> to exponential backoff, never raise.</li>
-<li><strong>No HTTP client import</strong> — pure duck typing; works with httpx,
-  requests, and aiohttp exception shapes out of the box.</li>
-<li>Returns a plain frozen <code>Retry</code>, so everything composes — including
-  the shared-limiter pause below, and process-executor pickling.</li>
-</ul>
-<h3 id="server-driven-backoff-under-the-hood">Server-Driven Backoff (under the hood)<a class="headerlink" href="#server-driven-backoff-under-the-hood" title="Permanent link">&para;</a></h3>
-<p>Real APIs speak 429 + <code>Retry-After</code>. <code>retry_if</code> decides retryability from the
-exception <em>instance</em>, and <code>wait_from</code> extracts the server-mandated wait — it
-replaces the backoff delay with no jitter and no <code>max_delay</code> cap, because the
-server knows better than we do. <code>Retry.for_http()</code> is exactly this, prewired:</p>
-<div class="highlight"><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">parse_retry_after</span><span class="p">(</span><span class="n">exc</span><span class="p">):</span>
-    <span class="n">header</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">exc</span><span class="o">.</span><span class="n">response</span><span class="p">,</span> <span class="s2">&quot;headers&quot;</span><span class="p">,</span> <span class="p">{})</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">&quot;Retry-After&quot;</span><span class="p">)</span>
-    <span class="k">return</span> <span class="nb">float</span><span class="p">(</span><span class="n">header</span><span class="p">)</span> <span class="k">if</span> <span class="n">header</span> <span class="k">else</span> <span class="kc">None</span>
-
-<span class="n">results</span> <span class="o">=</span> <span class="n">parallel_map</span><span class="p">(</span>
-    <span class="n">call_api</span><span class="p">,</span> <span class="n">ids</span><span class="p">,</span>
-    <span class="n">rate_limit</span><span class="o">=</span><span class="n">limiter</span><span class="p">,</span>   <span class="c1"># a shared Limiter</span>
-    <span class="n">retry</span><span class="o">=</span><span class="n">Retry</span><span class="p">(</span>
-        <span class="n">attempts</span><span class="o">=</span><span class="mi">5</span><span class="p">,</span>
-        <span class="n">on</span><span class="o">=</span><span class="p">(</span><span class="n">httpx</span><span class="o">.</span><span class="n">HTTPStatusError</span><span class="p">,),</span>
-        <span class="n">retry_if</span><span class="o">=</span><span class="k">lambda</span> <span class="n">exc</span><span class="p">:</span> <span class="n">exc</span><span class="o">.</span><span class="n">response</span><span class="o">.</span><span class="n">status_code</span> <span class="ow">in</span> <span class="p">(</span><span class="mi">429</span><span class="p">,</span> <span class="mi">503</span><span class="p">),</span>
-        <span class="n">wait_from</span><span class="o">=</span><span class="n">parse_retry_after</span><span class="p">,</span>
-    <span class="p">),</span>
-<span class="p">)</span>
+<h3 id="retryfor_http"><code>Retry.for_http</code><a class="headerlink" href="#retryfor_http" title="Permanent link">&para;</a></h3>
+<!-- docs-check: skip -->
+<div class="highlight"><pre><span></span><code><span class="n">Retry</span><span class="o">.</span><span class="n">for_http</span><span class="p">(</span>
+    <span class="o">*</span><span class="p">,</span>
+    <span class="n">on</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">type</span><span class="p">[</span><span class="ne">Exception</span><span class="p">],</span> <span class="o">...</span><span class="p">],</span>
+    <span class="n">statuses</span><span class="p">:</span> <span class="nb">set</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">|</span> <span class="nb">frozenset</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="nb">frozenset</span><span class="p">({</span><span class="mi">429</span><span class="p">,</span> <span class="mi">503</span><span class="p">}),</span>
+    <span class="n">response</span><span class="p">:</span> <span class="n">Callable</span><span class="p">[[</span><span class="ne">Exception</span><span class="p">],</span> <span class="n">Any</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">attempts</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">3</span><span class="p">,</span>
+    <span class="n">backoff</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">1.0</span><span class="p">,</span>
+    <span class="n">max_delay</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">60.0</span><span class="p">,</span>
+    <span class="n">jitter</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
+    <span class="n">max_server_wait</span><span class="p">:</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="mf">600.0</span><span class="p">,</span>
+    <span class="n">clock</span><span class="p">:</span> <span class="n">Clock</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+<span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Retry</span>
 </code></pre></div>
-<p>Server waits are honored up to <code>max_server_wait</code> (default 10 minutes) — a
-guard against a hostile or misconfigured server pinning worker threads for
-hours. Set it to <code>None</code> to trust the server unconditionally.</p>
-<p>When a shared <code>Limiter</code> is in play, a server-mandated wait also pauses the
-limiter — even if that task is on its final attempt — so one task's 429 slows
-the whole pool instead of every worker discovering the throttle separately.
-Every retry attempt also draws a fresh rate-limit token: a retry is a real
-API call and never bypasses the limiter. (With <code>executor="process"</code> neither
-applies inside workers: a limiter cannot cross process boundaries, so process
-retries pace only by backoff. A <code>Retry</code> carrying lambda predicates is
-rejected at submit time for process executors — its callables must be
-module-level functions to be picklable.)</p>
-<p>One footgun to avoid: <code>retry_if</code> and <code>wait_from</code> receive <em>every</em> exception
-that <code>on=</code> lets through. A predicate like <code>lambda exc: exc.response.status_code</code>
-raises <code>AttributeError</code> on a <code>ConnectionError</code>, and that error replaces the
-original in the failure report. Narrow with <code>on=</code> first, or write predicates
-defensively (<code>getattr(exc, "response", None)</code>).</p>
+<p>Prewired HTTP retry preset: retries <code>statuses</code> (default <code>{429, 503}</code>), parses numeric and HTTP-date <code>Retry-After</code> headers (pausing the shared limiter), and marks <code>429</code>/<code>503</code> as throttle signals for <code>adaptive=True</code> limiters without importing any HTTP client library.</p>
 
 
 

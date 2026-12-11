@@ -37,8 +37,8 @@ result = parallel_map(
         on=(httpx.HTTPStatusError,),
         statuses={429},
     ),
-    checkpoint="cleanup.ckpt",             # crash partway? the rerun resumes
-    checkpoint_key=lambda t: t.digest,     # idempotent by digest — never re-delete
+    checkpoint="cleanup.ckpt",             # rerun skips durable receipts
+    checkpoint_key=lambda t: t.digest,     # stable identity for each deletion
     max_errors=20,                         # hit a wall of 429s? stop, don't grind
 )
 

@@ -51,7 +51,7 @@ def fetch_genbank(gene_id):
     handle.close()
     return text
 
-# Same limiter → one shared budget across both jobs.
+# Same limiter → one shared budget across both jobs in this process.
 records = parallel_map(
     fetch_genbank, gene_ids,
     rate_limit=ncbi,
