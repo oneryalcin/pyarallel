@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.14.0 — 2026-12-11 — protocol-first extensibility & modular drivers
+
+- New: `CheckpointBackend` protocol (`open`, `get`, `put`, `close`) exported
+  from `pyarallel` and accepted by `checkpoint=` on `parallel_map` and
+  `async_parallel_map` (#87). Enables Postgres, Redis, S3, or in-memory
+  checkpoint stores while Pyarallel continues to own `task_signature`,
+  `checkpoint_version`, key encoding, duplicate-key detection, and item
+  fingerprinting. Fails closed on `async def`/awaitable methods, malformed
+  `get()` return values, and never lets `close()` mask a primary error.
+- New: caller-supplied `concurrent.futures.Executor` instances accepted by
+  `executor=` on `parallel_map`, `parallel_starmap`, `parallel_iter`, and
+  `@parallel` (#87). Borrowed pools are never shut down by Pyarallel (pending
+  futures are cancelled on early stop/close, leaving the pool reusable across
+  runs), reject incompatible pool-creation kwargs (`workers=`, `worker_init=`,
+  `max_tasks_per_worker=`), and preserve thread-pool semantics (`contextvars`,
+  `current_run()`, `KeyedLimiter`, `KeyedBreaker`, `Clock`) for
+  `ThreadPoolExecutor` instances while isolating `ProcessPoolExecutor`, Python
+  3.14 `InterpreterPoolExecutor`, and custom `Executor` subclasses.
+- Internal: split `core.py` and `aio.py` into focused acyclic internal modules
+  (`_sync_exec`, `_sync_collected`, `_sync_stream`, `_async_exec`,
+  `_async_drivers`), converted `_SequentialCollectedRun`, `_SyncStreamRun`, and
+  `_AsyncStreamRun` into slotted driver classes, and removed all grandfathered
+  entries from `_LEGACY_FUNC_LOC_CEILINGS` (every function and method in
+  `pyarallel/` is now `<= 200 LOC`).
+
 ## 0.13.0 — 2026-12-11 — rate-limit, retry-after, run-context, and deferral hardening
 
 - New: `RunContext.wait(timeout=None)` and `RunContext.wait_async(timeout=None)`
