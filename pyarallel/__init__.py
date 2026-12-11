@@ -41,7 +41,7 @@ from .result import (
 )
 from .stop import StopToken
 
-__version__ = "0.13.0"
+__version__ = "0.14.0"
 __all__ = [
     "ParallelResult",
     "ItemResult",
