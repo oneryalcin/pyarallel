@@ -699,3 +699,199 @@ class TestColdReviewRegressions:
         tok.stop()
         assert ctx.wait(timeout=0.0) is False
         assert asyncio.run(ctx.wait_async(timeout=0.0)) is False
+
+    @pytest.mark.parametrize("sequential", [True, False])
+    def test_run_context_attempt_and_attempts_left_across_retry_and_defer(
+        self, sequential: bool
+    ) -> None:
+        """#101: attempt is 1-based, cumulative across Defer, matches ItemResult."""
+        from pyarallel import Defer
+
+        clock = FakeClock()
+        seen: list[tuple[int, int]] = []
+        deferred_once = [False]
+
+        def work(x: int) -> int:
+            ctx = current_run()
+            assert ctx is not None
+            seen.append((ctx.attempt, ctx.attempts_left))
+            if ctx.attempt < 3:
+                raise ConnectionError("transient")
+            if not deferred_once[0]:
+                deferred_once[0] = True
+                # Final allowed call of first pass: attempts_left == 0!
+                assert ctx.attempts_left == 0
+                raise Defer.after(1.0, reason="later", clock=clock)
+            return x * 10
+
+        res = parallel_map(
+            work,
+            [7],
+            workers=1,
+            retry=Retry(attempts=3, backoff=0, jitter=False, clock=clock),
+            clock=clock,
+            sequential=sequential,
+        )
+        assert res.values() == [70]
+        # Pass 1: attempts 1 (left 2), 2 (left 1) fail; attempt 3 (left 0) Defer.
+        # Pass 2: attempt 3 (left 2) ok -> ItemResult.attempts == 3!
+        assert seen == [(1, 2), (2, 1), (3, 0), (3, 2)]
+        assert res.item_results()[0].attempts == 3
+
+    def test_run_context_attempt_async_and_streaming_and_isolation(self) -> None:
+        """#101: async map/iter, sync iter, concurrent isolation, default."""
+        from pyarallel import Defer, async_parallel_iter, parallel_iter
+
+        # Outside a task invocation, attempt and attempts_left return 0.
+        standalone = RunContext(limiter=None, token=StopToken())
+        assert standalone.attempt == 0
+        assert standalone.attempts_left == 0
+
+        # Sync streaming + Defer cumulative attempt
+        sclock = FakeClock()
+        s_seen: list[tuple[int, int]] = []
+        s_def = [False]
+
+        def swork(x: int) -> int:
+            ctx = current_run()
+            assert ctx is not None
+            s_seen.append((ctx.attempt, ctx.attempts_left))
+            if ctx.attempt == 1:
+                raise ConnectionError("boom")
+            if not s_def[0]:
+                s_def[0] = True
+                raise Defer.after(1.0, reason="later", clock=sclock)
+            return x
+
+        sitems = list(
+            parallel_iter(
+                swork,
+                [1],
+                workers=1,
+                retry=Retry(attempts=2, backoff=0, jitter=False, clock=sclock),
+                clock=sclock,
+            )
+        )
+        assert sitems[0].attempts == 2
+        assert s_seen == [(1, 1), (2, 0), (2, 1)]
+
+        # Async map + concurrent isolation + async iter
+        async def _async_case() -> None:
+            aclock = FakeClock()
+            per_item: dict[int, list[tuple[int, int]]] = {0: [], 1: []}
+
+            async def awork(x: int) -> int:
+                ctx = current_run()
+                assert ctx is not None
+                per_item[x].append((ctx.attempt, ctx.attempts_left))
+                await asyncio.sleep(0)
+                if x == 0 and ctx.attempt < 3:
+                    raise ConnectionError("retry 0")
+                if x == 1 and ctx.attempt < 2:
+                    raise ConnectionError("retry 1")
+                return x
+
+            ares = await async_parallel_map(
+                awork,
+                [0, 1],
+                concurrency=2,
+                retry=Retry(attempts=3, backoff=0, jitter=False, clock=aclock),
+                clock=aclock,
+            )
+            assert ares.values() == [0, 1]
+            assert per_item[0] == [(1, 2), (2, 1), (3, 0)]
+            assert per_item[1] == [(1, 2), (2, 1)]
+            assert [r.attempts for r in ares.item_results()] == [3, 2]
+
+            # Async iter
+            ait_seen: list[tuple[int, int]] = []
+
+            async def ait_work(x: int) -> int:
+                ctx = current_run()
+                assert ctx is not None
+                ait_seen.append((ctx.attempt, ctx.attempts_left))
+                if ctx.attempt == 1:
+                    raise ConnectionError("retry")
+                return x
+
+            aitems = [
+                r
+                async for r in async_parallel_iter(
+                    ait_work,
+                    [42],
+                    concurrency=1,
+                    retry=Retry(attempts=2, backoff=0, jitter=False, clock=aclock),
+                    clock=aclock,
+                )
+            ]
+            assert aitems[0].attempts == 2
+            assert ait_seen == [(1, 1), (2, 0)]
+
+            # Async map + Defer cumulative attempt
+            ad_seen: list[tuple[int, int]] = []
+            ad_def = [False]
+
+            async def ad_work(x: int) -> int:
+                ctx = current_run()
+                assert ctx is not None
+                ad_seen.append((ctx.attempt, ctx.attempts_left))
+                if ctx.attempt == 1:
+                    raise ConnectionError("retry")
+                if not ad_def[0]:
+                    ad_def[0] = True
+                    raise Defer.after(1.0, reason="later", clock=aclock)
+                return x
+
+            ad_res = await async_parallel_map(
+                ad_work,
+                [9],
+                concurrency=1,
+                retry=Retry(attempts=2, backoff=0, jitter=False, clock=aclock),
+                clock=aclock,
+            )
+            assert ad_res.values() == [9]
+            assert ad_res.item_results()[0].attempts == 2
+            assert ad_seen == [(1, 1), (2, 0), (2, 1)]
+
+        asyncio.run(_async_case())
+
+    def test_run_context_attempt_nested_and_no_retry_isolation(self) -> None:
+        """Nested runs isolate outer_ctx.attempt and restore it after inner run."""
+        standalone = RunContext(limiter=None, token=StopToken())
+        observed: dict[str, Any] = {}
+
+        def outer(x: int) -> int:
+            outer_ctx = current_run()
+            assert outer_ctx is not None
+            observed["outer_before"] = (outer_ctx.attempt, outer_ctx.attempts_left)
+            observed["standalone_during"] = (
+                standalone.attempt,
+                standalone.attempts_left,
+            )
+
+            def inner(y: int) -> int:
+                inner_ctx = current_run()
+                assert inner_ctx is not None
+                observed["inner"] = (inner_ctx.attempt, inner_ctx.attempts_left)
+                observed["outer_from_inner"] = (
+                    outer_ctx.attempt,
+                    outer_ctx.attempts_left,
+                )
+                return y
+
+            parallel_map(inner, [1], sequential=True)
+            observed["outer_after"] = (outer_ctx.attempt, outer_ctx.attempts_left)
+            return x
+
+        res = parallel_map(
+            outer,
+            [1],
+            retry=Retry(attempts=3, backoff=0, jitter=False),
+            sequential=True,
+        )
+        assert res.ok
+        assert observed["outer_before"] == (1, 2)
+        assert observed["standalone_during"] == (0, 0)
+        assert observed["inner"] == (1, 0)
+        assert observed["outer_from_inner"] == (0, 0)
+        assert observed["outer_after"] == (1, 2)

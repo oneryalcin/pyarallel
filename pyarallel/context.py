@@ -27,6 +27,16 @@ _CURRENT_RUN: contextvars.ContextVar[RunContext | None] = contextvars.ContextVar
     "pyarallel_current_run",
     default=None,
 )
+# Per-task (owner_run_ctx, attempt, attempts_left) triple so concurrent
+# workers/coroutines sharing one RunContext observe their own isolated retry
+# state, and nested/standalone RunContext instances never read another run's
+# attempt counters.
+_CURRENT_ATTEMPT: contextvars.ContextVar[tuple[RunContext | None, int, int] | None] = (
+    contextvars.ContextVar(
+        "pyarallel_current_attempt",
+        default=None,
+    )
+)
 
 
 class RunContext:
@@ -69,6 +79,28 @@ class RunContext:
         """Optional reason string passed to ``stop(reason)``, if any."""
         with self._lock:
             return self._reason
+
+    @property
+    def attempt(self) -> int:
+        """1-based attempt number for the current item, cumulative across ``Defer``.
+
+        Returns ``0`` outside a task invocation on this run.
+        """
+        state = _CURRENT_ATTEMPT.get()
+        if state is None or state[0] is not self:
+            return 0
+        return state[1]
+
+    @property
+    def attempts_left(self) -> int:
+        """Remaining retry attempts after the current call (``0`` on the final try).
+
+        Returns ``0`` outside a task invocation on this run.
+        """
+        state = _CURRENT_ATTEMPT.get()
+        if state is None or state[0] is not self:
+            return 0
+        return state[2]
 
     def stop(self, reason: str | None = None) -> None:
         """Cooperatively stop the enclosing run (idempotent, thread-safe)."""

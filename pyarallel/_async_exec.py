@@ -30,6 +30,7 @@ from ._run import (
 )
 from .breaker import KeyedBreaker
 from .clock import _SYSTEM_CLOCK, Clock
+from .context import _CURRENT_ATTEMPT, _CURRENT_RUN
 from .limiter import KeyedLimiter, KeyType, Limiter
 from .policies import RateLimit, Retry
 from .result import Defer, _Outcome
@@ -228,6 +229,7 @@ async def _async_execute_outcome(
     stop_event: asyncio.Event | None = None,
     keyed_limiter: KeyedLimiter | None = None,
     keyed_key: KeyType | None = None,
+    prior_attempts: int = 0,
 ) -> _Outcome:
     """Run one async item to its final outcome, counting attempts and timing.
 
@@ -300,6 +302,9 @@ async def _async_execute_outcome(
                     )
         made = attempt + 1
         sent_at: float | None = None
+        att_token = _CURRENT_ATTEMPT.set(
+            (_CURRENT_RUN.get(), prior_attempts + made, attempts - made)
+        )
         try:
             if retry_limiter is not None:
                 sent_at = retry_limiter._clock.now()
@@ -386,6 +391,8 @@ async def _async_execute_outcome(
             if retry_limiter is not None:
                 retry_limiter._on_success()
             return _Outcome(value, None, made, now_fn() - start)
+        finally:
+            _CURRENT_ATTEMPT.reset(att_token)
     return _Outcome(
         None,
         last_exc,

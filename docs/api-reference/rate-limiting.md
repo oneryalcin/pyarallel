@@ -11,7 +11,7 @@ For conceptual guidance and "which limiter should I use?" decision tables, see [
 @dataclass(frozen=True)
 class RateLimit:
     count: float
-    per: Literal["second", "minute", "hour"] = "second"
+    per: Literal["second", "minute", "hour"] | float | timedelta = "second"
     burst: int = 1
 ```
 
@@ -20,8 +20,9 @@ Immutable rate specification (no runtime state).
 | Member | Type | Description |
 |---|---|---|
 | `count` | `float` | Requests allowed per `per` interval (`> 0`) |
-| `per` | `"second" \| "minute" \| "hour"` | Time unit |
+| `per` | `"second" \| "minute" \| "hour" \| float \| timedelta` | Time unit, positive seconds, or positive `timedelta` |
 | `burst` | `int` | Maximum token bucket capacity (`>= 1`) |
+| `.period_seconds` | `float` (property) | Window duration in seconds |
 | `.per_second` | `float` (property) | Normalized rate in requests/second |
 
 ---

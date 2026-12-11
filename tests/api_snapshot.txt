@@ -58,11 +58,12 @@ ParallelResult (class)(entries: 'list[Any]', *, status: 'RunStatus' = <RunStatus
   ParallelResult.successes(self) -> 'list[tuple[int, R]]'
   ParallelResult.timed_out (property)
   ParallelResult.values(self) -> 'list[R]'
-RateLimit (class)(count: 'float', per: "Literal['second', 'minute', 'hour']" = 'second', burst: 'int' = 1) -> None
+RateLimit (class)(count: 'float', per: "Literal['second', 'minute', 'hour'] | float | timedelta" = 'second', burst: 'int' = 1) -> None
   RateLimit.burst (attribute)
   RateLimit.count (attribute)
   RateLimit.per (attribute)
   RateLimit.per_second (property)
+  RateLimit.period_seconds (property)
 Retry (class)(attempts: 'int' = 3, backoff: 'float' = 1.0, max_delay: 'float' = 60.0, jitter: 'bool' = True, on: 'tuple[type[Exception], ...] | None' = None, retry_if: 'Callable[[Exception], bool] | None' = None, wait_from: 'Callable[[Exception], float | None] | None' = None, throttle_if: 'Callable[[Exception], bool] | None' = None, max_server_wait: 'float | None' = 600.0, clock: 'Clock | None' = None) -> None
   Retry.attempts (attribute)
   Retry.backoff (attribute)
@@ -76,6 +77,8 @@ Retry (class)(attempts: 'int' = 3, backoff: 'float' = 1.0, max_delay: 'float' = 
   Retry.throttle_if (attribute)
   Retry.wait_from (attribute)
 RunContext (class)(*, limiter: 'Limiter | None', token: 'StopToken', caller_stop: 'StopToken | None' = None) -> 'None'
+  RunContext.attempt (property)
+  RunContext.attempts_left (property)
   RunContext.limiter (property)
   RunContext.stop(self, reason: 'str | None' = None) -> 'None'
   RunContext.stop_reason (property)

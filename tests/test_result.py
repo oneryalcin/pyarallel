@@ -169,7 +169,7 @@ class TestValidation:
     def test_rate_limit_invalid_per_raises(self):
         from pyarallel import RateLimit
 
-        with pytest.raises(ValueError, match='"second", "minute", or "hour"'):
+        with pytest.raises(ValueError, match='"second", "minute", "hour"'):
             RateLimit(10, "minuet")
 
     def test_rate_limit_valid_per_accepted(self):

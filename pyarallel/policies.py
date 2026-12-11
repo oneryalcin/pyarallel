@@ -13,7 +13,7 @@ import math
 import random
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from .clock import Clock
@@ -134,41 +134,114 @@ class _HttpWaitFrom:
 class RateLimit:
     """Rate limit specification.
 
+    ``per`` accepts ``"second"``, ``"minute"``, ``"hour"``, a positive finite
+    number of seconds (e.g. ``300``), or a positive :class:`datetime.timedelta`
+    (e.g. ``timedelta(minutes=5)``).
+
     ``burst`` is the token-bucket capacity: how many calls may fire
     immediately before the sustained rate applies. The default of 1 gives
     smooth, evenly-spaced pacing — the safest choice against secondary
-    per-second limits. Raise it when the quota genuinely allows bursts.
+    per-second limits. Raise it when the quota genuinely allows bursts
+    (e.g. ``RateLimit(600, timedelta(minutes=5), burst=600)``).
 
     Examples::
 
-        RateLimit(10)                        # 10 per second, evenly spaced
-        RateLimit(100, "minute")             # 100 per minute, evenly spaced
-        RateLimit(100, "minute", burst=20)   # up to 20 at once, then refill pace
+        RateLimit(10)                                      # 10/s, evenly spaced
+        RateLimit(100, "minute")                           # 100/min, evenly spaced
+        RateLimit(100, "minute", burst=20)                 # burst of 20, then refill
+        RateLimit(600, timedelta(minutes=5))               # 600 per 5 min, steady
+        RateLimit(600, 300)                                # 600 per 300s, steady
     """
 
     count: float
-    per: Literal["second", "minute", "hour"] = "second"
+    per: Literal["second", "minute", "hour"] | float | timedelta = "second"
     burst: int = 1
 
-    _VALID_INTERVALS = {"second": 1, "minute": 60, "hour": 3600}
+    _VALID_INTERVALS = {"second": 1.0, "minute": 60.0, "hour": 3600.0}
+
+    def _resolve_period_seconds(self) -> float:
+        if isinstance(self.per, str):
+            secs = self._VALID_INTERVALS.get(self.per)
+            if secs is None:
+                raise ValueError(
+                    'RateLimit per must be "second", "minute", "hour", '
+                    f"a positive number of seconds, or a timedelta, got {self.per!r}"
+                )
+            return secs
+        if isinstance(self.per, timedelta):
+            secs = self.per.total_seconds()
+            if not math.isfinite(secs) or secs <= 0:
+                raise ValueError(
+                    f"RateLimit per timedelta must be positive, got {self.per!r}"
+                )
+            return secs
+        if isinstance(self.per, (int, float)) and not isinstance(self.per, bool):
+            try:
+                secs = float(self.per)
+            except OverflowError as exc:
+                raise ValueError(
+                    f"RateLimit per seconds must be positive and finite, "
+                    f"got {self.per!r}"
+                ) from exc
+            if not math.isfinite(secs) or secs <= 0:
+                raise ValueError(
+                    f"RateLimit per seconds must be positive and finite, "
+                    f"got {self.per!r}"
+                )
+            return secs
+        raise ValueError(
+            'RateLimit per must be "second", "minute", "hour", '
+            f"a positive number of seconds, or a timedelta, got {self.per!r}"
+        )
 
     def __post_init__(self) -> None:
         # isfinite first: NaN compares False to everything, so `<= 0`
         # alone waves it through and it poisons the bucket math silently.
-        if not math.isfinite(self.count) or self.count <= 0:
+        try:
+            count_f = float(self.count)
+        except (OverflowError, TypeError, ValueError) as exc:
+            raise ValueError(
+                f"RateLimit count must be positive and finite, got {self.count!r}"
+            ) from exc
+        if (
+            isinstance(self.count, bool)
+            or not isinstance(self.count, (int, float))
+            or not math.isfinite(count_f)
+            or count_f <= 0
+        ):
             raise ValueError(
                 f"RateLimit count must be positive and finite, got {self.count}"
             )
-        if self.per not in self._VALID_INTERVALS:
-            raise ValueError(
-                f'RateLimit per must be "second", "minute", or "hour", got {self.per!r}'
-            )
-        if self.burst < 1:
+        secs = self._resolve_period_seconds()
+        if (
+            isinstance(self.burst, bool)
+            or not isinstance(self.burst, int)
+            or self.burst < 1
+        ):
             raise ValueError(f"RateLimit burst must be >= 1, got {self.burst}")
+        rate = self.count / secs
+        if not math.isfinite(rate) or rate <= 0:
+            raise ValueError(
+                f"RateLimit rate (count / period) must be positive and finite, "
+                f"got {self.count!r} / {self.per!r}"
+            )
+        interval = 1.0 / rate
+        if not math.isfinite(interval) or not math.isfinite(
+            (self.burst - 1) * interval
+        ):
+            raise ValueError(
+                f"RateLimit interval / burst window must be finite, "
+                f"got count={self.count!r}, per={self.per!r}, burst={self.burst!r}"
+            )
+
+    @property
+    def period_seconds(self) -> float:
+        """Window duration in seconds."""
+        return self._resolve_period_seconds()
 
     @property
     def per_second(self) -> float:
-        return self.count / self._VALID_INTERVALS[self.per]
+        return self.count / self._resolve_period_seconds()
 
 
 @dataclass(frozen=True, slots=True)
