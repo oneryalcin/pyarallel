@@ -102,6 +102,7 @@ _ALLOWED_INTERNAL_IMPORTS: dict[str, set[str]] = {
 _ALLOWED_RUN_STDLIB = {
     "__future__",
     "collections",
+    "dataclasses",
     "heapq",
     "math",
     "threading",
@@ -426,11 +427,9 @@ def test_every_public_export_has_docstring() -> None:
 _DEFAULT_MAX_FUNC_LOC = 200
 _LEGACY_FUNC_LOC_CEILINGS: dict[tuple[str, str], int] = {
     ("core", "parallel_map"): 235,
-    ("core", "_collected_map"): 680,
-    ("core", "_sequential_collected_map"): 390,
-    ("core", "parallel_iter"): 445,
+    ("core", "_sequential_collected_map"): 370,
+    ("core", "parallel_iter"): 420,
     ("aio", "_async_execute_outcome"): 215,
-    ("aio", "_async_collected_map"): 610,
     ("aio", "async_parallel_iter"): 400,
 }
 
