@@ -77,7 +77,18 @@ class Starved(RuntimeError):
 
 ---
 
-## `checkpoint_info` & `CheckpointInfo`
+## `CheckpointBackend`, `checkpoint_info`, & `CheckpointInfo`
+
+<!-- docs-check: skip -->
+```python
+class CheckpointBackend(Protocol):
+    def open(self, task_signature: str, checkpoint_version: str | None) -> None: ...
+    def get(self, key: str, fingerprint: bytes) -> tuple[Any] | None: ...
+    def put(self, key: str, fingerprint: bytes, value: Any) -> None: ...
+    def close(self) -> None: ...
+```
+
+Pass any `CheckpointBackend` implementation to `checkpoint=` on `parallel_map` or `async_parallel_map` to store checkpoints in Postgres, Redis, S3, or an in-memory store instead of a local SQLite file. Pyarallel still computes `task_signature`, `checkpoint_version`, encoded keys, duplicate-key checks, and item fingerprints; your backend must fail closed by raising `CheckpointError` on metadata mismatch or persistence failure.
 
 <!-- docs-check: skip -->
 ```python

@@ -26,6 +26,7 @@ from ._run import (
     _validate_timeout,
 )
 from .breaker import KeyedBreaker
+from .checkpoint import CheckpointBackend
 from .clock import Clock
 from .limiter import KeyedLimiter, Limiter
 from .policies import RateLimit, Retry
@@ -47,7 +48,7 @@ class AsyncMapOptions(TypedDict, total=False):
     window_size: int | None
     retry: Retry | None
     item_key: Callable[[Any], str | int | bytes] | None
-    checkpoint: str | Path | None
+    checkpoint: str | Path | CheckpointBackend | None
     checkpoint_key: Callable[[Any], str | int | bytes] | None
     checkpoint_version: str | int | bytes | tuple[str | int | bytes, ...] | None
     max_errors: int | None
@@ -111,7 +112,7 @@ async def async_parallel_map[T, R](
     window_size: int | None = None,
     retry: Retry | None = None,
     item_key: Callable[[T], str | int | bytes] | None = None,
-    checkpoint: str | Path | None = None,
+    checkpoint: str | Path | CheckpointBackend | None = None,
     checkpoint_key: Callable[[T], str | int | bytes] | None = None,
     checkpoint_version: str | int | bytes | tuple[str | int | bytes, ...] | None = None,
     max_errors: int | None = None,
@@ -142,8 +143,8 @@ async def async_parallel_map[T, R](
         retry: ``Retry`` policy for per-item retries with backoff.
         item_key: Application identity (str, int, or bytes) attached to each
             ``ItemResult``; defaults to ``checkpoint_key`` when omitted.
-        checkpoint: Path to a SQLite checkpoint file bound to ``fn``'s
-            identity. Completed picklable results resume across runs.
+        checkpoint: Path to a SQLite checkpoint file or a ``CheckpointBackend``
+            bound to ``fn``'s identity. Completed results resume across runs.
         checkpoint_key: Stable item identity (str, int, or bytes) for
             order-independent checkpoints; requires ``checkpoint=``.
         checkpoint_version: Semantic version fence stored in the checkpoint

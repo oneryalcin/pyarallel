@@ -184,6 +184,7 @@ class _SyncStreamRun[R]:
         "fatal_indices",
         "fatal_yielded",
         "pool",
+        "owns_pool",
     )
 
     def __init__(
@@ -259,7 +260,9 @@ class _SyncStreamRun[R]:
         self.next_yield = 0
         self.fatal_indices: set[int] = set()
         self.fatal_yielded = False
-        self.pool = _make_pool(executor, workers, worker_init, max_tasks_per_worker)
+        self.pool, self.owns_pool = _make_pool(
+            executor, workers, worker_init, max_tasks_per_worker
+        )
 
     def _launch(self, idx: int, item: Any, kkey: KeyType | None) -> bool:
         if self.bucket and not self.bucket._wait_interruptible(
@@ -548,6 +551,10 @@ class _SyncStreamRun[R]:
                 else:
                     self._admit()
         finally:
-            self.pool.shutdown(wait=False, cancel_futures=True)
+            if self.owns_pool:
+                self.pool.shutdown(wait=False, cancel_futures=True)
+            else:
+                for fut in list(self.in_flight):
+                    fut.cancel()
             if self.keyed is not None:
                 _release_keyed_on_done(self.keyed, self.in_flight, self.keyed_in_flight)

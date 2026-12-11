@@ -36,6 +36,8 @@ from ._sync_exec import (
 )
 from ._sync_exec import (
     _interrupt_context,
+    _is_interpreter_executor,
+    _is_thread_like_executor,
     _reject_interpreter_main_target,
     _validate_clock,
     _validate_common,
@@ -44,6 +46,7 @@ from ._sync_exec import (
 )
 from ._sync_stream import _sequential_iter, _SyncStreamRun
 from .breaker import KeyedBreaker
+from .checkpoint import CheckpointBackend
 from .clock import Clock
 from .limiter import KeyedLimiter, Limiter
 from .policies import RateLimit, Retry
@@ -67,7 +70,7 @@ class SyncMapOptions(TypedDict, total=False):
     window_size: int | None
     retry: Retry | None
     item_key: Callable[[Any], str | int | bytes] | None
-    checkpoint: str | Path | None
+    checkpoint: str | Path | CheckpointBackend | None
     checkpoint_key: Callable[[Any], str | int | bytes] | None
     checkpoint_version: str | int | bytes | tuple[str | int | bytes, ...] | None
     max_errors: int | None
@@ -137,7 +140,7 @@ def _validate_collected_map_args(
     timeout: float | None,
     window_size: int | None,
     retry: Retry | None,
-    checkpoint: str | Path | None,
+    checkpoint: str | Path | CheckpointBackend | None,
     checkpoint_key: Callable[..., str | int | bytes] | None,
     checkpoint_version: Any,
     max_errors: int | None,
@@ -159,8 +162,8 @@ def _validate_collected_map_args(
     _validate_interrupt(interrupt)
     _validate_clock(clock, executor, sequential, retry, rate_limit, breaker)
     if not sequential:
-        _validate_worker_options(executor, worker_init, max_tasks_per_worker)
-        if breaker is not None and executor != "thread":
+        _validate_worker_options(executor, worker_init, max_tasks_per_worker, workers)
+        if breaker is not None and not _is_thread_like_executor(executor):
             raise ValueError(
                 f"breaker= is only supported with executor='thread' or "
                 f"sequential=True, got executor={executor!r}"
@@ -184,7 +187,7 @@ def parallel_map[T, R](
     window_size: int | None = None,
     retry: Retry | None = None,
     item_key: Callable[[T], str | int | bytes] | None = None,
-    checkpoint: str | Path | None = None,
+    checkpoint: str | Path | CheckpointBackend | None = None,
     checkpoint_key: Callable[[T], str | int | bytes] | None = None,
     checkpoint_version: str | int | bytes | tuple[str | int | bytes, ...] | None = None,
     max_errors: int | None = None,
@@ -211,7 +214,9 @@ def parallel_map[T, R](
         items: Any iterable (list, generator, range, …).
         workers: Parallel workers (default ``min(32, cpu_count+4)`` for
             threads, ``cpu_count()`` for processes).
-        executor: ``"thread"``, ``"process"``, or ``"interpreter"`` (3.14+).
+        executor: ``"thread"``, ``"process"``, ``"interpreter"`` (3.14+), or a
+            caller-owned ``concurrent.futures.Executor`` instance (borrowed;
+            not shut down by Pyarallel).
         rate_limit: ``RateLimit``, float ops/s, ``Limiter``, ``KeyedLimiter``,
             or ``Bulkhead``.
         timeout: Total wall-clock timeout in seconds; unfinished sized slots
@@ -224,8 +229,8 @@ def parallel_map[T, R](
         retry: ``Retry`` policy for per-item retries with backoff.
         item_key: Application identity (str, int, or bytes) attached to each
             ``ItemResult``; defaults to ``checkpoint_key`` when omitted.
-        checkpoint: Path to a SQLite checkpoint file bound to ``fn``'s
-            identity. Completed picklable results resume across runs.
+        checkpoint: Path to a SQLite checkpoint file or a ``CheckpointBackend``
+            bound to ``fn``'s identity. Completed results resume across runs.
         checkpoint_key: Stable item identity (str, int, or bytes) for
             order-independent checkpoints; requires ``checkpoint=``.
         checkpoint_version: Semantic version fence stored in the checkpoint
@@ -363,9 +368,9 @@ def parallel_starmap[R](
         parallel_starmap(add, [(1, 2), (3, 4)])  # [3, 7]
     """
     target: Callable[[tuple[Any, ...]], R]
-    if executor in ("process", "interpreter"):
+    if not _is_thread_like_executor(executor):
         resolved = _resolve_process_target(fn)
-        if executor == "interpreter" and not sequential:
+        if _is_interpreter_executor(executor) and not sequential:
             _reject_interpreter_main_target(fn, resolved)
         if resolved is not None:
             module_name, qualname = resolved
@@ -448,7 +453,7 @@ def parallel_iter[T, R](
     _validate_stop_on(stop_on)
     _validate_clock(clock, executor, sequential, retry, rate_limit)
     if not sequential:
-        _validate_worker_options(executor, worker_init, max_tasks_per_worker)
+        _validate_worker_options(executor, worker_init, max_tasks_per_worker, workers)
 
     if sequential:
         yield from _sequential_iter(

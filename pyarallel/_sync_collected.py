@@ -27,12 +27,13 @@ from ._sync_exec import (
     ExecutorType,
     _build_task_fn,
     _effective_workers,
+    _is_thread_like_executor,
     _make_pool,
     _release_keyed_on_done,
     _submit_task,
 )
 from .breaker import KeyedBreaker, _format_breaker_reason
-from .checkpoint import _open_checkpoint
+from .checkpoint import CheckpointBackend, _open_checkpoint
 from .clock import _SYSTEM_CLOCK, Clock
 from .context import _CURRENT_RUN, RunContext
 from .limiter import KeyedLimiter, KeyType, Limiter, _as_limiter
@@ -63,6 +64,7 @@ class _SyncCollectedRun:
 
     __slots__ = (
         "executor",
+        "is_thread",
         "timeout",
         "on_progress",
         "on_result",
@@ -105,6 +107,7 @@ class _SyncCollectedRun:
         "sweep_mid_fill",
         "store",
         "pool",
+        "owns_pool",
     )
 
     def __init__(
@@ -121,7 +124,7 @@ class _SyncCollectedRun:
         window_size: int | None,
         retry: Retry | None,
         item_key: Callable[[Any], str | int | bytes] | None,
-        checkpoint: str | Path | None,
+        checkpoint: str | Path | CheckpointBackend | None,
         checkpoint_key: Callable[[Any], str | int | bytes] | None,
         checkpoint_version: Any,
         max_errors: int | None,
@@ -137,6 +140,7 @@ class _SyncCollectedRun:
         max_tasks_per_worker: int | None,
     ) -> None:
         self.executor = executor
+        self.is_thread = _is_thread_like_executor(executor)
         self.timeout = timeout
         self.on_progress = on_progress
         self.on_result = on_result
@@ -212,7 +216,9 @@ class _SyncCollectedRun:
             else None
         )
         try:
-            self.pool = _make_pool(executor, workers, worker_init, max_tasks_per_worker)
+            self.pool, self.owns_pool = _make_pool(
+                executor, workers, worker_init, max_tasks_per_worker
+            )
         except BaseException:
             if self.store is not None:
                 self.store.close()
@@ -309,7 +315,9 @@ class _SyncCollectedRun:
             self._absorb_payload(event.outcome, event.error, idx)
             return
         future: Future[_Outcome] = event.handle
-        if future.cancelled() or future not in self.in_flight:
+        if future not in self.in_flight:
+            return
+        if future.cancelled() and self.halt.stopped:
             return
         self.future_by_idx.pop(idx, None)
         self.in_flight.pop(future, None)
@@ -389,7 +397,7 @@ class _SyncCollectedRun:
                 assert kkey is not None
                 self.keyed_in_flight[idx] = kkey
                 keyed_held = False
-            if self.executor == "thread":
+            if self.is_thread:
                 task_fn = self.task_fn
                 completions = self.completions
                 halt = self.halt
@@ -433,7 +441,7 @@ class _SyncCollectedRun:
             self.in_flight[future] = idx
             self.future_by_idx[idx] = future
 
-            if self.executor != "thread":
+            if not self.is_thread:
                 completions = self.completions
                 publication = self.publication
                 published = self.published
@@ -445,6 +453,18 @@ class _SyncCollectedRun:
                         publication.notify_all()
 
                 future.add_done_callback(_enqueue_done)
+            elif not self.owns_pool:
+                completions = self.completions
+
+                def _enqueue_if_cancelled(
+                    done: Future[_Outcome], item_idx: int = idx
+                ) -> None:
+                    if done.cancelled():
+                        completions.put(
+                            _Completion("future", idx=item_idx, handle=done)
+                        )
+
+                future.add_done_callback(_enqueue_if_cancelled)
             return True
         except BaseException:
             if (
@@ -537,7 +557,7 @@ class _SyncCollectedRun:
             self.keys.append(key)
             if cached is not None:
                 self.results[idx] = cached[0]
-                if self.executor != "thread":
+                if not self.is_thread:
                     with self.publication:
                         while any(
                             future.done() and future not in self.published
@@ -785,7 +805,11 @@ class _SyncCollectedRun:
             self.drain is not None and not self.in_flight and sys.exc_info()[0] is None
         )
         try:
-            self.pool.shutdown(wait=wait_for_pool, cancel_futures=stopped)
+            if self.owns_pool:
+                self.pool.shutdown(wait=wait_for_pool, cancel_futures=stopped)
+            elif stopped:
+                for fut in list(self.in_flight):
+                    fut.cancel()
         finally:
             if self.keyed is not None:
                 _release_keyed_on_done(self.keyed, self.in_flight, self.keyed_in_flight)
@@ -846,7 +870,7 @@ class _SequentialCollectedRun:
         on_result: Callable[[ItemResult[Any]], None] | None,
         retry: Retry | None,
         item_key: Callable[[Any], str | int | bytes] | None,
-        checkpoint: str | Path | None,
+        checkpoint: str | Path | CheckpointBackend | None,
         checkpoint_key: Callable[[Any], str | int | bytes] | None,
         checkpoint_version: Any = None,
         max_errors: int | None,

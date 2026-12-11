@@ -21,7 +21,7 @@ async def async_parallel_map[T, R](
     window_size: int | None = None,
     retry: Retry | None = None,
     item_key: Callable[[T], str | int | bytes] | None = None,
-    checkpoint: str | Path | None = None,
+    checkpoint: str | Path | CheckpointBackend | None = None,
     checkpoint_key: Callable[[T], str | int | bytes] | None = None,
     checkpoint_version: str | int | bytes | tuple[str | int | bytes, ...] | None = None,
     max_errors: int | None = None,
@@ -49,7 +49,7 @@ async def async_parallel_map[T, R](
 | `window_size` | `int \| None` | `None` (`2 * concurrency`) | Maximum unresolved items admitted from `items` at once |
 | `retry` | `Retry \| None` | `None` | Per-item retry policy (see [`Retry`](core.md#retry)) |
 | `item_key` | `Callable[[T], str \| int \| bytes] \| None` | `None` | Application identity attached to `ItemResult.key` |
-| `checkpoint` | `str \| Path \| None` | `None` | SQLite checkpoint path (**contains pickle — treat like code**; see [Checkpointing](../user-guide/checkpointing.md)) |
+| `checkpoint` | `str \| Path \| CheckpointBackend \| None` | `None` | SQLite checkpoint path or custom [`CheckpointBackend`](control-and-testing.md#checkpointbackend-checkpoint_info-checkpointinfo) (**SQLite contains pickle — treat like code**; see [Checkpointing](../user-guide/checkpointing.md)) |
 | `checkpoint_key` | `Callable[[T], str \| int \| bytes] \| None` | `None` | Stable item identity for checkpoint rows (requires `checkpoint=`) |
 | `checkpoint_version` | `str \| int \| bytes \| tuple[...] \| None` | `None` | Semantic version fence (requires `checkpoint=`) |
 | `max_errors` | `int \| None` | `None` | Abort run as `RunStatus.ABORTED` after this many exhausted item failures |

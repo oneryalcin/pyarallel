@@ -19,6 +19,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import (
+    Executor,
     Future,
     ProcessPoolExecutor,
     ThreadPoolExecutor,
@@ -44,8 +45,33 @@ from .policies import RateLimit, Retry
 from .result import Defer, _Outcome
 from .stop import StopToken
 
-ExecutorType = Literal["thread", "process", "interpreter"]
+ExecutorType = Literal["thread", "process", "interpreter"] | Executor
 InterruptMode = Literal["raise", "stop"]
+
+
+def _is_interpreter_executor(executor: ExecutorType) -> bool:
+    """True for ``executor="interpreter"`` or an ``InterpreterPoolExecutor``."""
+    if executor == "interpreter":
+        return True
+    if sys.version_info >= (3, 14) and isinstance(executor, Executor):
+        from concurrent.futures import InterpreterPoolExecutor
+
+        return isinstance(executor, InterpreterPoolExecutor)
+    return False
+
+
+def _is_thread_like_executor(executor: ExecutorType) -> bool:
+    """True for in-process thread executors that share memory and contextvars.
+
+    On Python 3.14+, ``InterpreterPoolExecutor`` subclasses
+    ``ThreadPoolExecutor`` but isolates memory and contextvars, so it is
+    explicitly excluded.
+    """
+    if executor == "thread":
+        return True
+    return isinstance(executor, ThreadPoolExecutor) and not _is_interpreter_executor(
+        executor
+    )
 
 
 def _execute_outcome(
@@ -223,7 +249,7 @@ def _execute_outcome(
 
 def _validate_common(
     workers: int | None,
-    executor: str,
+    executor: ExecutorType,
     window_size: int | None,
     timeout: float | None = None,
 ) -> None:
@@ -233,9 +259,14 @@ def _validate_common(
         raise ValueError(f"window_size must be >= 1, got {window_size}")
     if workers is not None and workers < 1:
         raise ValueError(f"workers must be >= 1, got {workers}")
-    if executor not in ("thread", "process", "interpreter"):
+    if not isinstance(executor, Executor) and executor not in (
+        "thread",
+        "process",
+        "interpreter",
+    ):
         raise ValueError(
-            f'executor must be "thread", "process", or "interpreter", got {executor!r}'
+            'executor must be "thread", "process", "interpreter", or a '
+            f"concurrent.futures.Executor instance, got {executor!r}"
         )
 
 
@@ -291,9 +322,10 @@ def _interrupt_context(
 
 
 def _validate_worker_options(
-    executor: str,
+    executor: ExecutorType,
     worker_init: Callable[[], None] | None,
     max_tasks_per_worker: int | None,
+    workers: int | None = None,
 ) -> None:
     """Validation for the pool path (fail fast, fail loud).
 
@@ -301,6 +333,22 @@ def _validate_worker_options(
     skips it, so a production config with ``executor="interpreter"``
     stays one flag away from inline debugging on any supported Python.
     """
+    if isinstance(executor, Executor):
+        if workers is not None:
+            raise ValueError(
+                "workers= cannot be set when passing an Executor instance — "
+                "configure max_workers on the executor itself"
+            )
+        if worker_init is not None:
+            raise ValueError(
+                "worker_init= cannot be set when passing an Executor instance — "
+                "configure initializer on the executor itself"
+            )
+        if max_tasks_per_worker is not None:
+            raise ValueError(
+                "max_tasks_per_worker= cannot be set when passing an Executor instance"
+            )
+        return
     if executor == "interpreter" and sys.version_info < (3, 14):
         raise ValueError(
             'executor="interpreter" requires Python 3.14+ '
@@ -365,10 +413,16 @@ def _make_pool(
     workers: int | None,
     worker_init: Callable[[], None] | None,
     max_tasks_per_worker: int | None,
-) -> ThreadPoolExecutor | ProcessPoolExecutor:
-    """Build the executor pool with the worker-lifecycle options applied."""
+) -> tuple[Executor, bool]:
+    """Return ``(pool, owns_pool)`` with worker-lifecycle options applied.
+
+    Caller-supplied ``Executor`` instances are borrowed (``owns_pool=False``)
+    and never shut down by Pyarallel.
+    """
+    if isinstance(executor, Executor):
+        return executor, False
     if executor == "thread":
-        return ThreadPoolExecutor(max_workers=workers, initializer=worker_init)
+        return ThreadPoolExecutor(max_workers=workers, initializer=worker_init), True
     if executor == "interpreter":
         # The version check (not the executor check) is what lets mypy
         # prune this branch when type-checking at the 3.12 floor.
@@ -383,14 +437,17 @@ def _make_pool(
                         "unreachable — gated in _validate_worker_options"
                     )
                 init_module, init_qualname = resolved
-            return InterpreterPoolExecutor(
-                max_workers=workers,
-                initializer=functools.partial(
-                    _interpreter_worker_init,
-                    list(sys.path),
-                    init_module,
-                    init_qualname,
+            return (
+                InterpreterPoolExecutor(
+                    max_workers=workers,
+                    initializer=functools.partial(
+                        _interpreter_worker_init,
+                        list(sys.path),
+                        init_module,
+                        init_qualname,
+                    ),
                 ),
+                True,
             )
         raise AssertionError("unreachable — gated in _validate_worker_options")
     # On Linux Python < 3.14, multiprocessing defaults to "fork", which can
@@ -404,16 +461,19 @@ def _make_pool(
         and multiprocessing.get_start_method(allow_none=True) in (None, "fork")
     ):
         mp_context = multiprocessing.get_context("forkserver")
-    return ProcessPoolExecutor(
-        max_workers=workers,
-        mp_context=mp_context,
-        initializer=worker_init,
-        max_tasks_per_child=max_tasks_per_worker,
+    return (
+        ProcessPoolExecutor(
+            max_workers=workers,
+            mp_context=mp_context,
+            initializer=worker_init,
+            max_tasks_per_child=max_tasks_per_worker,
+        ),
+        True,
     )
 
 
 def _submit_task(
-    pool: ThreadPoolExecutor | ProcessPoolExecutor,
+    pool: Executor,
     executor: ExecutorType,
     task_fn: Callable[..., _Outcome],
     item: Any,
@@ -427,7 +487,7 @@ def _submit_task(
     twice at once. Writes inside tasks land in the copy and stay
     isolated. Contexts don't pickle, so process workers are skipped.
     """
-    if executor == "thread":
+    if _is_thread_like_executor(executor):
         return pool.submit(contextvars.copy_context().run, task_fn, item)
     return pool.submit(task_fn, item)
 
@@ -440,6 +500,11 @@ def _effective_workers(workers: int | None, executor: ExecutorType) -> int:
     """
     if workers is not None:
         return workers
+    if isinstance(executor, Executor):
+        max_w = getattr(executor, "_max_workers", None)
+        if isinstance(max_w, int) and not isinstance(max_w, bool) and max_w >= 1:
+            return max_w
+        return min(32, (os.cpu_count() or 1) + 4)
     if executor in ("thread", "interpreter"):
         # InterpreterPoolExecutor subclasses ThreadPoolExecutor and inherits
         # its default — window sizing must match pool reality.
@@ -466,7 +531,7 @@ def _reject_interpreter_main_target(
 
 def _validate_clock(
     clock: Clock | None,
-    executor: str,
+    executor: ExecutorType,
     sequential: bool,
     retry: Retry | None,
     rate_limit: Limiter | KeyedLimiter | RateLimit | float | None = None,
@@ -479,12 +544,16 @@ def _validate_clock(
     has_custom_clock = clock is not None or (
         retry is not None and retry.clock is not None
     )
-    if has_custom_clock and not sequential and executor != "thread":
+    if has_custom_clock and not sequential and not _is_thread_like_executor(executor):
         raise ValueError(
             f"clock= is only supported with executor='thread' or "
             f"sequential=True, got executor={executor!r}"
         )
-    if isinstance(rate_limit, KeyedLimiter) and not sequential and executor != "thread":
+    if (
+        isinstance(rate_limit, KeyedLimiter)
+        and not sequential
+        and not _is_thread_like_executor(executor)
+    ):
         raise ValueError(
             f"KeyedLimiter is only supported with executor='thread' or "
             f"sequential=True, got executor={executor!r}"
@@ -540,7 +609,8 @@ def _build_task_fn(
     workers still honor server-mandated waits as their own retry delay.
     """
     task_fn = fn
-    if executor in ("process", "interpreter"):
+    is_thread = _is_thread_like_executor(executor)
+    if not is_thread:
         if retry is not None:
             try:
                 pickle.dumps(retry)
@@ -562,7 +632,7 @@ def _build_task_fn(
                     "executor='thread'."
                 ) from exc
         resolved = _resolve_process_target(fn)
-        if executor == "interpreter":
+        if _is_interpreter_executor(executor):
             _reject_interpreter_main_target(fn, resolved)
         if resolved is not None:
             module_name, qualname = resolved
@@ -575,13 +645,13 @@ def _build_task_fn(
         _execute_outcome,
         task_fn,
         retry=retry,
-        limiter=limiter if executor == "thread" else None,
-        stop=stop if executor == "thread" else None,
-        breaker=breaker if executor == "thread" else None,
-        clock=clock if executor == "thread" else None,
+        limiter=limiter if is_thread else None,
+        stop=stop if is_thread else None,
+        breaker=breaker if is_thread else None,
+        clock=clock if is_thread else None,
         stop_on=stop_on,
-        halt=halt if executor == "thread" else None,
-        keyed_limiter=keyed_limiter if executor == "thread" else None,
+        halt=halt if is_thread else None,
+        keyed_limiter=keyed_limiter if is_thread else None,
     )
 
 

@@ -36,7 +36,7 @@ from ._run import (
     _total_if_known,
 )
 from .breaker import KeyedBreaker, _format_breaker_reason
-from .checkpoint import _open_checkpoint
+from .checkpoint import CheckpointBackend, _open_checkpoint
 from .clock import _SYSTEM_CLOCK, Clock
 from .context import _CURRENT_RUN, RunContext
 from .limiter import KeyedLimiter, KeyType, Limiter, _as_limiter
@@ -129,7 +129,7 @@ class _AsyncCollectedRun:
         window_size: int | None,
         retry: Retry | None,
         item_key: Callable[[Any], str | int | bytes] | None,
-        checkpoint: str | Path | None,
+        checkpoint: str | Path | CheckpointBackend | None,
         checkpoint_key: Callable[[Any], str | int | bytes] | None,
         checkpoint_version: Any = None,
         max_errors: int | None,
