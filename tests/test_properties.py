@@ -278,3 +278,333 @@ def test_checkpoint_resume_conservation(n: int, fail_on_run1: set[int]) -> None:
         assert res2.ok
         assert res2.values() == [x + 100 for x in items]
         assert sorted(calls) == sorted(x for x in items if x in fail_on_run1)
+
+
+class _FatalPropError(RuntimeError):
+    pass
+
+
+class _TransientPropError(RuntimeError):
+    pass
+
+
+def _run_with_watchdog(fn, timeout: float = 5.0):
+    """Run *fn* on a worker thread with a wall-clock deadlock watchdog."""
+    import threading
+
+    box: list[object] = []
+    err: list[BaseException] = []
+
+    def _target() -> None:
+        try:
+            box.append(fn())
+        except BaseException as exc:  # pragma: no cover - surfaced below
+            err.append(exc)
+
+    t = threading.Thread(target=_target, daemon=True)
+    t.start()
+    t.join(timeout=timeout)
+    assert not t.is_alive(), f"Deadlock/hang exceeded {timeout}s watchdog"
+    if err:
+        raise err[0]
+    return box[0]
+
+
+@settings(max_examples=40, deadline=None)
+@given(
+    specs=st.lists(
+        st.tuples(
+            st.sampled_from(["a", "b", "c"]),
+            st.sampled_from(["ok", "transient", "fail", "defer_once", "fatal"]),
+        ),
+        min_size=1,
+        max_size=10,
+    ),
+    window_size=st.integers(min_value=1, max_value=4),
+    max_errors=st.one_of(st.none(), st.integers(min_value=1, max_value=3)),
+    use_breaker=st.booleans(),
+    use_keyed=st.booleans(),
+    use_retry=st.booleans(),
+    use_checkpoint=st.booleans(),
+    use_async=st.booleans(),
+)
+def test_collected_policy_interaction_invariants(
+    specs: list[tuple[str, str]],
+    window_size: int,
+    max_errors: int | None,
+    use_breaker: bool,
+    use_keyed: bool,
+    use_retry: bool,
+    use_checkpoint: bool,
+    use_async: bool,
+) -> None:
+    """Retry × defer × keyed limiter × breaker × stop_on × max_errors × checkpoint."""
+    from pyarallel import (
+        Defer,
+        KeyedBreaker,
+        KeyedLimiter,
+        RateLimit,
+        RunStatus,
+    )
+    from pyarallel.testing import FakeClock
+
+    items = [(i, k, kind) for i, (k, kind) in enumerate(specs)]
+    clock = FakeClock()
+    keyed = (
+        KeyedLimiter(
+            key=lambda x: x[1],
+            rate=RateLimit(10, "second", burst=2),
+            max_in_flight=2,
+            clock=clock,
+        )
+        if use_keyed
+        else None
+    )
+    breaker = (
+        KeyedBreaker(
+            key=lambda x: x[1],
+            trip_on=lambda exc: isinstance(exc, ValueError),
+            threshold=2,
+            cooldown=1.0,
+            clock=clock,
+        )
+        if use_breaker
+        else None
+    )
+    retry = Retry(attempts=2, backoff=0, jitter=False) if use_retry else None
+
+    seen_attempts: dict[int, int] = {}
+    deferred_once: set[int] = set()
+    reported_indices: list[int] = []
+
+    def _exec(item: tuple[int, str, str]) -> int:
+        idx, _k, kind = item
+        seen_attempts[idx] = seen_attempts.get(idx, 0) + 1
+        if kind == "defer_once" and idx not in deferred_once:
+            deferred_once.add(idx)
+            raise Defer(until=clock.now() + 0.05, reason="prop-defer")
+        if kind == "fatal":
+            raise _FatalPropError(f"fatal-{idx}")
+        if kind == "transient" and seen_attempts[idx] == 1:
+            raise _TransientPropError(f"transient-{idx}")
+        if kind == "fail":
+            raise ValueError(f"fail-{idx}")
+        return idx * 10
+
+    async def _aexec(item: tuple[int, str, str]) -> int:
+        return _exec(item)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        ckpt = (Path(tmp) / "prop-collected.ckpt") if use_checkpoint else None
+
+        def _invoke():
+            if use_async:
+                return asyncio.run(
+                    asyncio.wait_for(
+                        async_parallel_map(
+                            _aexec,
+                            items,
+                            concurrency=2,
+                            window_size=window_size,
+                            rate_limit=keyed,
+                            breaker=breaker,
+                            retry=retry,
+                            max_errors=max_errors,
+                            stop_on=(_FatalPropError,),
+                            checkpoint=ckpt,
+                            checkpoint_key=(lambda x: x[0]) if ckpt else None,
+                            clock=clock,
+                            on_result=lambda r: reported_indices.append(r.index),
+                        ),
+                        timeout=5.0,
+                    )
+                )
+            return parallel_map(
+                _exec,
+                items,
+                workers=2,
+                window_size=window_size,
+                rate_limit=keyed,
+                breaker=breaker,
+                retry=retry,
+                max_errors=max_errors,
+                stop_on=(_FatalPropError,),
+                checkpoint=ckpt,
+                checkpoint_key=(lambda x: x[0]) if ckpt else None,
+                clock=clock,
+                on_result=lambda r: reported_indices.append(r.index),
+            )
+
+        res = _run_with_watchdog(_invoke)
+
+        # 1. Result conservation & ledger consistency.
+        assert len(res) == len(items)
+        assert len(res.successes()) + len(res.failures()) == len(res)
+        assert res.ok == (
+            res.status is RunStatus.COMPLETED and len(res.failures()) == 0
+        )
+        # 2. No duplicate terminal receipts from on_result.
+        assert len(reported_indices) == len(set(reported_indices))
+        # 3. Every completed keyed reservation is released (wait briefly for sync bg).
+        if keyed is not None:
+            import time
+
+            deadline = time.monotonic() + 2.0
+            while any(keyed.in_flight(k) != 0 for k in ("a", "b", "c")):
+                assert time.monotonic() < deadline, "KeyedLimiter in_flight leaked"
+                time.sleep(0.005)
+        # 4. Checkpoint replay executes zero items when run 1 succeeded completely.
+        if ckpt is not None and res.ok:
+            before_replay = sum(seen_attempts.values())
+            if use_async:
+                res2 = asyncio.run(
+                    async_parallel_map(
+                        _aexec,
+                        items,
+                        concurrency=2,
+                        checkpoint=ckpt,
+                        checkpoint_key=lambda x: x[0],
+                    )
+                )
+            else:
+                res2 = parallel_map(
+                    _exec,
+                    items,
+                    sequential=True,
+                    checkpoint=ckpt,
+                    checkpoint_key=lambda x: x[0],
+                )
+            assert res2.ok
+            assert sum(seen_attempts.values()) == before_replay
+
+
+@settings(max_examples=40, deadline=None)
+@given(
+    specs=st.lists(
+        st.tuples(
+            st.sampled_from(["a", "b"]),
+            st.sampled_from(["ok", "transient", "fail", "defer_once"]),
+        ),
+        min_size=1,
+        max_size=10,
+    ),
+    window_size=st.integers(min_value=1, max_value=3),
+    ordered=st.booleans(),
+    max_errors=st.one_of(st.none(), st.integers(min_value=1, max_value=3)),
+    early_stop_after=st.one_of(st.none(), st.integers(min_value=1, max_value=3)),
+    use_keyed=st.booleans(),
+    use_async=st.booleans(),
+)
+def test_streaming_policy_interaction_invariants(
+    specs: list[tuple[str, str]],
+    window_size: int,
+    ordered: bool,
+    max_errors: int | None,
+    early_stop_after: int | None,
+    use_keyed: bool,
+    use_async: bool,
+) -> None:
+    """Retry × defer × keyed limiter × ordered × max_errors × early closure."""
+    import contextlib
+
+    from pyarallel import Defer, KeyedLimiter, RateLimit
+    from pyarallel.testing import FakeClock
+
+    items = [(i, k, kind) for i, (k, kind) in enumerate(specs)]
+    clock = FakeClock()
+    keyed = (
+        KeyedLimiter(
+            key=lambda x: x[1],
+            rate=RateLimit(10, "second", burst=2),
+            max_in_flight=2,
+            clock=clock,
+        )
+        if use_keyed
+        else None
+    )
+    seen_attempts: dict[int, int] = {}
+    deferred_once: set[int] = set()
+
+    def _exec(item: tuple[int, str, str]) -> int:
+        idx, _k, kind = item
+        seen_attempts[idx] = seen_attempts.get(idx, 0) + 1
+        if kind == "defer_once" and idx not in deferred_once:
+            deferred_once.add(idx)
+            raise Defer(until=clock.now() + 0.05, reason="stream-defer")
+        if kind == "transient" and seen_attempts[idx] == 1:
+            raise _TransientPropError(f"transient-{idx}")
+        if kind == "fail":
+            raise ValueError(f"fail-{idx}")
+        return idx * 10
+
+    async def _aexec(item: tuple[int, str, str]) -> int:
+        return _exec(item)
+
+    def _invoke():
+        if use_async:
+
+            async def _drain() -> list:
+                out = []
+                async with contextlib.aclosing(
+                    async_parallel_iter(
+                        _aexec,
+                        items,
+                        concurrency=2,
+                        window_size=window_size,
+                        ordered=ordered,
+                        rate_limit=keyed,
+                        retry=Retry(attempts=2, backoff=0, jitter=False),
+                        max_errors=max_errors,
+                        clock=clock,
+                    )
+                ) as stream:
+                    async for r in stream:
+                        out.append(r)
+                        if (
+                            early_stop_after is not None
+                            and len(out) >= early_stop_after
+                        ):
+                            break
+                return out
+
+            return asyncio.run(asyncio.wait_for(_drain(), timeout=5.0))
+
+        out = []
+        with contextlib.closing(
+            parallel_iter(
+                _exec,
+                items,
+                workers=2,
+                window_size=window_size,
+                ordered=ordered,
+                rate_limit=keyed,
+                retry=Retry(attempts=2, backoff=0, jitter=False),
+                max_errors=max_errors,
+                clock=clock,
+            )
+        ) as stream:
+            for r in stream:
+                out.append(r)
+                if early_stop_after is not None and len(out) >= early_stop_after:
+                    break
+        return out
+
+    out = _run_with_watchdog(_invoke)
+
+    # 1. No duplicate yielded indices.
+    indices = [r.index for r in out]
+    assert len(indices) == len(set(indices))
+    # 2. Strict input order when ordered=True.
+    if ordered:
+        assert indices == list(range(len(out)))
+    # 3. Full conservation when neither early_stop nor max_errors fired.
+    if early_stop_after is None and max_errors is None:
+        assert len(out) == len(items)
+    # 4. All KeyedLimiter reservations release cleanly once workers finish.
+    if keyed is not None:
+        import time
+
+        deadline = time.monotonic() + 2.0
+        while any(keyed.in_flight(k) != 0 for k in ("a", "b")):
+            assert time.monotonic() < deadline, "Streaming KeyedLimiter leaked"
+            time.sleep(0.005)

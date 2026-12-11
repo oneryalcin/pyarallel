@@ -24,12 +24,20 @@ print(result.values())  # ['item-0', 'item-1', ..., 'item-9'] in input order
 
 `parallel_map` accepts **any iterable** — lists, generators, ranges, sets — and consumes it lazily without materializing it into memory first.
 
-## 2. Add Rate Limiting, Coordinated Retry, and Resume
+## 2. Add Pacing, Retry, and Resume (Step by Step)
 
-When calling a real API, share one `Limiter` per API key and pair it with `Retry.for_http()`. When any worker receives `429 Retry-After` (numeric seconds or HTTP-date), the shared limiter pauses the **entire pool** so workers don't stampede the quota:
+For a quick pace cap, pass a plain number (`rate_limit=10` for 10 calls/second):
 
 ```python
-import requests
+from pyarallel import parallel_map
+
+result = parallel_map(fetch_item, range(50), workers=4, rate_limit=10)
+```
+
+When calling a real HTTP API (using whichever HTTP client you already have, such as `requests` or `httpx` — neither is required by pyarallel), share one `Limiter` per API key and pair it with `Retry.for_http()`. When any worker receives `429 Retry-After` (numeric seconds or HTTP-date), the shared limiter pauses the **entire pool** so workers don't stampede the quota:
+
+```python
+import requests  # optional — bring your own HTTP client
 from pyarallel import Limiter, RateLimit, Retry, parallel_map
 
 def call_api(item_id: int) -> dict:
@@ -62,7 +70,7 @@ Rerun the same call after a crash: committed items load from the checkpoint. Bum
 - `result.ok_values()` is your explicit opt-in to partial results.
 
 ```python
-from pyarallel import RunStatus, parallel_map
+from pyarallel import parallel_map
 
 def process(x: int) -> int:
     if x == 3:
@@ -71,7 +79,7 @@ def process(x: int) -> int:
 
 result = parallel_map(process, range(5), workers=4)
 
-if result.status is RunStatus.COMPLETED and result.ok:
+if result.ok:
     values = result.values()
 else:
     print(f"status={result.status.value}, ok={len(result.ok_values())}, failed={len(result.failures())}")

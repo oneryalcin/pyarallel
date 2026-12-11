@@ -7,7 +7,7 @@ Long-running API jobs fail — laptops sleep, pods get evicted, quotas exhaust, 
 ## Basic Resume
 
 ```python
-from pyarallel import RunStatus, parallel_map
+from pyarallel import parallel_map
 
 result = parallel_map(
     enrich_company,
@@ -18,7 +18,7 @@ result = parallel_map(
     checkpoint_version="enrich-v1",
 )
 
-if result.status is RunStatus.COMPLETED and result.ok:
+if result.ok:
     save_all(result.values())
 ```
 

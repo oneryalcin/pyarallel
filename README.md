@@ -26,25 +26,35 @@ pip install pyarallel
 
 ## Start Simple, Add Policies When the API Pushes Back
 
-Start with one line — a drop-in replacement for a thread pool:
+Start with one copy-paste runnable call — a drop-in replacement for a thread pool:
 
 ```python
+import time
 from pyarallel import parallel_map
 
-result = parallel_map(fetch, urls, workers=10)
-values = result.values()  # list in input order; raises ExceptionGroup if any failed
+def fetch(item_id: int) -> str:
+    time.sleep(0.05)
+    return f"item-{item_id}"
+
+result = parallel_map(fetch, range(10), workers=4)
+print(result.values())  # ['item-0', ..., 'item-9'] in input order; raises ExceptionGroup if any failed
 ```
 
-Add coordinated pacing and server-driven retry — when **one** worker gets `429 Retry-After`, the shared limiter pauses the **whole pool**:
+Need simple pacing? Pass a number (`rate_limit=10` for 10 calls/second). When calling a real HTTP API that pushes back with `429 Retry-After`, share one `Limiter` and pair it with `Retry.for_http()` so **one** 429 pauses the **whole pool**:
 
 ```python
 import requests
 from pyarallel import Limiter, RateLimit, Retry, parallel_map
 
+def fetch_url(url: str) -> dict:
+    r = requests.get(url, timeout=10)
+    r.raise_for_status()
+    return r.json()
+
 limiter = Limiter(RateLimit(100, "minute"), adaptive=True)
 
 result = parallel_map(
-    fetch,
+    fetch_url,
     urls,
     workers=10,
     rate_limit=limiter,
@@ -53,29 +63,33 @@ result = parallel_map(
 values = result.values()
 ```
 
-Make it survive crashes, revoked keys, dead APIs, and `Ctrl-C`:
+Make it survive crashes, revoked credentials, dead APIs, and `Ctrl-C`:
 
 ```python
 import requests
-from pyarallel import Limiter, RateLimit, Retry, RunStatus, parallel_map
+from pyarallel import Limiter, RateLimit, Retry, parallel_map
 
 limiter = Limiter(RateLimit(100, "minute"), adaptive=True)
 
+def is_auth_error(exc: Exception) -> bool:
+    resp = getattr(exc, "response", None)
+    return resp is not None and resp.status_code in (401, 403)
+
 result = parallel_map(
-    fetch,
+    fetch_url,
     urls,
     workers=10,
     rate_limit=limiter,
     retry=Retry.for_http(on=(requests.HTTPError,), attempts=4),
     checkpoint="fetch.ckpt",            # committed rows skip on restart
     checkpoint_version="fetch-v1",      # refuses to mix old schema with new
-    stop_on=(PermissionError,),         # abort immediately on revoked key (no retry)
-    max_errors=20,                      # dead API costs ~20 calls, not 20,000
+    stop_on=is_auth_error,              # abort immediately on 401/403 (no retry)
+    max_errors=20,                      # stop after 20 exhausted item failures (not 20,000)
     interrupt="stop",                   # 1st Ctrl-C drains cleanly; 2nd raises
     drain=30.0,                         # finish in-flight items up to 30s on stop
 )
 
-if result.status is RunStatus.COMPLETED and result.ok:
+if result.ok:
     save_all(result.values())
 else:
     save_partial(result.ok_values())    # explicit opt-in to partial results
@@ -109,7 +123,7 @@ async with httpx.AsyncClient(timeout=10) as client:
 | **Unknown or shared quota** | Hardcoded rate is either too slow or triggers 429 loops | `Limiter(..., adaptive=True)` cuts pace on throttle and ramps back up automatically; `SqliteLimiterBackend` shares quotas across processes |
 | **Multi-host / per-key limits** | One slow domain stalls healthy domains (head-of-line blocking) | `KeyedLimiter` paces per key without blocking other keys; `KeyedBreaker` skips refusing targets without aborting the run |
 | **Crash or `Ctrl-C` at 70%** | Work is lost or you restart from item 0 | SQLite `checkpoint=` skips durable rows on rerun; `interrupt="stop"` + `drain=` lands in-flight work cleanly |
-| **Revoked key or dead API** | Retries burn quota for hours on 401s or 500s | `stop_on=` aborts immediately without retry; `max_errors=` bounds blast radius to one window |
+| **Revoked key or dead API** | Retries burn quota for hours on 401s or 500s | `stop_on=` aborts immediately without retry; `max_errors=` stops new admission once the failure limit is reached |
 | **Partial failures** | Easy to silently treat a truncated run as complete | `RunStatus` (`COMPLETED` / `TIMED_OUT` / `ABORTED` / `CANCELLED`); `.values()` refuses partials — `.ok_values()` is explicit |
 
 ## What's Inside

@@ -4,27 +4,32 @@ Every pyarallel engine — collected or streaming, sync or async — pulls lazil
 
 ## The Bounded Admission Window (`window_size=`)
 
-`window_size` (default `2 × workers` or `2 × concurrency`) caps how many items are in flight (plus buffered for `ordered=True`) at once:
+`window_size` (default `2 × workers` or `2 × concurrency`) caps how many items are in flight, deferred, or reorder-buffered (`ordered=True`) at once:
 
 - **No batch barriers:** as soon as one item finishes, the next item is admitted immediately. A single slow straggler never stalls the items behind it.
+- **Per-key lookahead (`KeyedLimiter`):** when using `KeyedLimiter`, the scheduler maintains a separate bounded per-key lookahead queue (up to `max(window_size * 64, 4096)` waiting items) so it can look past a rate-limited key and admit ready work for other keys without head-of-line blocking.
 - **Bounded blast radius:** when `max_errors=`, `stop_on=`, `timeout=`, or `StopToken` stops a run, the source is never touched again.
 - **Backpressure on async sources:** `async_parallel_map` and `async_parallel_iter` accept `AsyncIterable` directly (async DB cursors, paginated API generators), pulling one window ahead without draining the stream into a list.
 
 ## Constant-Memory Streaming (`parallel_iter` / `async_parallel_iter`)
 
 ```python
+import contextlib
 from pyarallel import parallel_iter
 
-for item in parallel_iter(transform, ten_million_rows, workers=8, window_size=500):
-    if item.ok:
-        sink.write(item.value)
-    else:
-        log_error(item.index, item.error)
+with contextlib.closing(
+    parallel_iter(transform, ten_million_rows, workers=8, window_size=500)
+) as stream:
+    for item in stream:
+        if item.ok:
+            sink.write(item.value)
+        else:
+            log_error(item.index, item.error)
 ```
 
 - **Completion order (default):** items yield as fast as they finish.
-- **Input order (`ordered=True`):** completed items wait in a bounded reorder buffer (`in_flight + buffered <= window_size`) so memory stays constant even if item 0 is slow.
-- **Early exit:** in sync `parallel_iter`, breaking out of the `for` loop closes the generator and cancels unstarted work. In `async_parallel_iter`, wrap the stream in `async with contextlib.aclosing(async_parallel_iter(...)) as stream:` so breaking out cancels in-flight tasks promptly instead of waiting for garbage collection.
+- **Input order (`ordered=True`):** completed items wait in a bounded reorder buffer (`in_flight + buffered + deferred <= window_size` without keyed lookahead; with `KeyedLimiter`, ready items from the bounded per-key lookahead queue may also re-admit so head-of-line order cannot deadlock).
+- **Early exit:** wrap sync `parallel_iter(...)` in `with contextlib.closing(...) as stream:` (and async `async_parallel_iter(...)` in `async with contextlib.aclosing(...) as stream:`) whenever your loop may `break` early. Closing the generator promptly stops admission and cancels unstarted work instead of waiting for garbage collection.
 
 ## Live Callbacks & Application Keys (`on_result=`, `on_progress=`, `item_key=`)
 

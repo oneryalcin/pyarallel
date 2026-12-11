@@ -87,7 +87,7 @@ items failed. Branch on status first; opt into partials explicitly:
 ```python
 result = parallel_map(fetch, items, timeout=600, max_errors=25)
 
-if result.status is RunStatus.COMPLETED and result.ok:
+if result.ok:
     rows = result.values()
 else:
     rows = result.ok_values()        # explicit: partial results

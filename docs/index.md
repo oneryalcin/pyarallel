@@ -19,9 +19,13 @@ When the API starts pushing back, layer in the policies you need — **they coor
 
 ```python
 import requests
-from pyarallel import Limiter, RateLimit, Retry, RunStatus, parallel_map
+from pyarallel import Limiter, RateLimit, Retry, parallel_map
 
 limiter = Limiter(RateLimit(100, "minute"), adaptive=True)
+
+def is_auth_error(exc: Exception) -> bool:
+    resp = getattr(exc, "response", None)
+    return resp is not None and resp.status_code in (401, 403)
 
 result = parallel_map(
     fetch,
@@ -31,13 +35,13 @@ result = parallel_map(
     retry=Retry.for_http(on=(requests.HTTPError,), attempts=5),  # 429 pauses the pool
     checkpoint="fetch.ckpt",                               # skip committed rows on restart
     checkpoint_version="fetch-v2",                         # fail closed if schema changes
-    stop_on=(PermissionError,),                            # abort at once on revoked key
-    max_errors=20,                                         # bound blast radius on dead API
+    stop_on=is_auth_error,                                 # abort at once on 401/403
+    max_errors=20,                                         # stop admitting after 20 failures
     interrupt="stop",                                      # 1st Ctrl-C stops cleanly
     drain=30.0,                                            # let in-flight calls finish
 )
 
-if result.status is RunStatus.COMPLETED and result.ok:
+if result.ok:
     save_all(result.values())
 else:
     save_partial(result.ok_values())  # explicit opt-in to partial results
