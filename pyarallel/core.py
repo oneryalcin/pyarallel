@@ -20,6 +20,7 @@ import contextvars
 import functools
 import heapq
 import math
+import multiprocessing
 import os
 import pickle
 import queue
@@ -504,8 +505,20 @@ def _make_pool(
                 ),
             )
         raise AssertionError("unreachable — gated in _validate_worker_options")
+    # On Linux Python < 3.14, multiprocessing defaults to "fork", which can
+    # deadlock at worker or interpreter exit once threads have run in the
+    # process (especially on free-threaded 3.13t). Match CPython 3.14's default
+    # ("forkserver") while respecting an explicit caller start method.
+    mp_context = None
+    if (
+        sys.platform not in ("win32", "darwin")
+        and "forkserver" in multiprocessing.get_all_start_methods()
+        and multiprocessing.get_start_method(allow_none=True) in (None, "fork")
+    ):
+        mp_context = multiprocessing.get_context("forkserver")
     return ProcessPoolExecutor(
         max_workers=workers,
+        mp_context=mp_context,
         initializer=worker_init,
         max_tasks_per_child=max_tasks_per_worker,
     )
