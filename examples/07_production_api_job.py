@@ -64,7 +64,7 @@ OPENER = urllib.request.build_opener()
 
 # One budget for the whole pool. A bare ``rate_limit=25`` would also work,
 # but constructing the Limiter yourself lets several jobs share it.
-LIMITER = Limiter(RateLimit(25, "second", burst=5))
+LIMITER = Limiter(RateLimit(25, "second", burst=5), adaptive=True)
 
 # 429/503 with either Retry-After dialect (seconds or HTTP-date), capped
 # exponential backoff with jitter for everything else retryable.
@@ -126,7 +126,9 @@ def run_job(
         checkpoint_key=lambda r: r["user_id"],  # stable across reruns
         checkpoint_version=JOB_VERSION,
         max_errors=10,  # a dead API aborts after 10 failures, not 10,000
+        stop_on=lambda e: isinstance(e, urllib.error.HTTPError) and e.code == 401,
         stop=STOP,
+        drain=5.0,  # finish in-flight items and commit them on SIGINT/SIGTERM
         on_progress=progress,
     )
 
@@ -152,9 +154,12 @@ def report(result: ParallelResult[dict[str, str]]) -> int:
         print("  rerun to resume from the checkpoint.")
         return 1
     if result.status is RunStatus.ABORTED:
-        print("  aborted after max_errors=10 failures — is the API down?")
-        for index, error in result.failures()[:3]:
-            print(f"    item {index}: {error}")
+        if result.stop_error is not None:
+            print(f"  aborted immediately by stop_on: {result.stop_error}")
+        else:
+            print("  aborted after max_errors=10 failures — is the API down?")
+            for index, error in result.failures()[:3]:
+                print(f"    item {index}: {error}")
         return 1
 
     # COMPLETED: every item ran. Individual items may still have failed.

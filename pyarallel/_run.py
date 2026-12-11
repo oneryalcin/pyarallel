@@ -12,8 +12,10 @@ v0.6 engine unification deleted.)
 
 from __future__ import annotations
 
+import heapq
 import math
 import threading
+from collections import OrderedDict, deque
 from collections.abc import Callable, Iterable
 from typing import Any
 
@@ -23,6 +25,7 @@ from .result import (
     Cancelled,
     Deferred,
     RunStatus,
+    Starved,
     _Failure,
 )
 
@@ -185,6 +188,78 @@ def _stop_outcome_error(halt: _RunStop | None, msg: str) -> Exception:
     if halt is not None and halt.timed_out:
         return TimeoutError(msg)
     return Cancelled(msg)
+
+
+class _AdmissionQueue:
+    """Pure I/O-free deferral heap and per-key queue state shared by engines.
+
+    Encapsulates non-FIFO per-key buffering (FIFO within each key, round-robin
+    across keys), ``Defer`` heap scheduling, starvation counting, and next-wake
+    computation without any threads, locks, or asyncio primitives.
+    """
+
+    __slots__ = (
+        "deferred_heap",
+        "key_queues",
+        "buffered_count",
+        "defer_counts",
+        "next_wake",
+        "has_in_flight_blocked",
+    )
+
+    def __init__(self) -> None:
+        self.deferred_heap: list[tuple[float, int, Any, int, str]] = []
+        self.key_queues: OrderedDict[Any, deque[tuple[int, Any]]] = OrderedDict()
+        self.buffered_count = 0
+        self.defer_counts: dict[int, int] = {}
+        self.next_wake: float | None = None
+        self.has_in_flight_blocked = False
+
+    @property
+    def has_waiting(self) -> bool:
+        return bool(self.deferred_heap or self.key_queues)
+
+    def record_defer(
+        self,
+        idx: int,
+        item: Any,
+        until: float,
+        reason: str,
+        max_deferrals: int,
+    ) -> Starved | None:
+        """Record one deferral; return ``Starved`` if *max_deferrals* is exceeded."""
+        dcount = self.defer_counts.get(idx, 0) + 1
+        self.defer_counts[idx] = dcount
+        if dcount > max_deferrals:
+            return Starved(dcount, reason)
+        heapq.heappush(self.deferred_heap, (until, idx, item, dcount, reason))
+        return None
+
+    def enqueue_key(self, kkey: Any, idx: int, item: Any) -> None:
+        """Append *(idx, item)* to *kkey*'s FIFO queue."""
+        self.key_queues.setdefault(kkey, deque()).append((idx, item))
+        self.buffered_count += 1
+
+    def dequeue_key(self, kkey: Any) -> tuple[int, Any]:
+        """Pop the head item for *kkey* and rotate *kkey* to the back."""
+        q = self.key_queues[kkey]
+        entry = q.popleft()
+        self.buffered_count -= 1
+        if not q:
+            del self.key_queues[kkey]
+        else:
+            self.key_queues.move_to_end(kkey)
+        return entry
+
+    def update_next_wake(self, now: float, earliest_delay: float) -> float | None:
+        """Compute and store the earliest timestamp when waiting work becomes ready."""
+        candidates: list[float] = []
+        if self.deferred_heap:
+            candidates.append(self.deferred_heap[0][0])
+        if math.isfinite(earliest_delay):
+            candidates.append(now + earliest_delay)
+        self.next_wake = min(candidates) if candidates else None
+        return self.next_wake
 
 
 def _fill_collected_aftermath(

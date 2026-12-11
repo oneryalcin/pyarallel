@@ -74,11 +74,11 @@ python examples/06_resilient_api_jobs.py
 
 **The golden template** — the shape to copy for a real production API job,
 runnable against a built-in local fake API (zero credentials): one reusable
-HTTP client, `Retry.for_http`, a shared `Limiter`, checkpoint with a stable
-`checkpoint_key` and `checkpoint_version`, `max_errors` early abort,
-SIGTERM/SIGINT → `StopToken` graceful shutdown, and explicit `RunStatus`
-handling of partial results. Self-asserting; runs in CI against the built
-wheel.
+HTTP client, `Retry.for_http`, a shared adaptive `Limiter(..., adaptive=True)`,
+checkpoint with a stable `checkpoint_key` and `checkpoint_version`, `stop_on=`
+fatal-auth abort, `max_errors` early abort, SIGTERM/SIGINT → `StopToken` +
+bounded `drain=` graceful shutdown, and explicit `RunStatus` handling of
+partial results. Self-asserting; runs in CI against the built wheel.
 
 ```bash
 python examples/07_production_api_job.py

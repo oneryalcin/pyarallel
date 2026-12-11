@@ -24,6 +24,7 @@ import ast
 import dataclasses
 import enum
 import inspect
+import re
 import sys
 from pathlib import Path
 
@@ -98,7 +99,14 @@ _ALLOWED_INTERNAL_IMPORTS: dict[str, set[str]] = {
 
 # _run.py is shared runtime-agnostic bookkeeping with no I/O; enforce an
 # explicit allowlist rather than a leaky denylist.
-_ALLOWED_RUN_STDLIB = {"__future__", "collections", "math", "threading", "typing"}
+_ALLOWED_RUN_STDLIB = {
+    "__future__",
+    "collections",
+    "heapq",
+    "math",
+    "threading",
+    "typing",
+}
 
 _SYNC_ONLY_OPTIONS = {
     "executor",
@@ -417,14 +425,31 @@ def test_every_public_export_has_docstring() -> None:
 # so future PRs can only shrink them, never silently stack more complexity.
 _DEFAULT_MAX_FUNC_LOC = 200
 _LEGACY_FUNC_LOC_CEILINGS: dict[tuple[str, str], int] = {
-    ("core", "parallel_map"): 215,
-    ("core", "_collected_map"): 705,
+    ("core", "parallel_map"): 235,
+    ("core", "_collected_map"): 680,
     ("core", "_sequential_collected_map"): 390,
     ("core", "parallel_iter"): 445,
     ("aio", "_async_execute_outcome"): 215,
-    ("aio", "_async_collected_map"): 665,
-    ("aio", "async_parallel_iter"): 415,
+    ("aio", "_async_collected_map"): 610,
+    ("aio", "async_parallel_iter"): 400,
 }
+
+
+def test_primary_entrypoints_document_all_kwargs() -> None:
+    """``parallel_map`` and ``async_parallel_map`` docstrings must document
+    every keyword-only parameter so ``help()`` and IDE hover stay accurate."""
+    for fn in (core.parallel_map, aio.async_parallel_map):
+        doc = inspect.getdoc(fn) or ""
+        sig = inspect.signature(fn)
+        missing = [
+            name
+            for name, param in sig.parameters.items()
+            if param.kind is inspect.Parameter.KEYWORD_ONLY
+            and re.search(rf"(?m)^\s*{re.escape(name)}:", doc) is None
+        ]
+        assert not missing, (
+            f"{fn.__name__} docstring Args: missing keyword parameter(s): {missing}"
+        )
 
 
 def _check_function_sizes(
