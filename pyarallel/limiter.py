@@ -68,7 +68,7 @@ class SqliteLimiterBackend:
 
         backend = SqliteLimiterBackend("quota.db")
         limiter = Limiter(
-            RateLimit(600, "minute"),
+            RateLimit(120, "minute"),
             backend=backend,
             key="companies-house",
         )

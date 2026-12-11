@@ -18,7 +18,6 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import functools
-import heapq
 import math
 import multiprocessing
 import os
@@ -253,7 +252,7 @@ def _execute_outcome(
             return _Outcome(
                 None,
                 None,
-                0,
+                made - 1,
                 now_fn() - start,
                 deferred_until=defer_sig.until,
                 deferred_reason=defer_sig.reason,
@@ -1002,6 +1001,7 @@ class _SyncCollectedRun:
         "keyed_in_flight",
         "aq",
         "max_buffered",
+        "max_deferred",
         "item_payloads",
         "source_exhausted",
         "completions",
@@ -1097,6 +1097,7 @@ class _SyncCollectedRun:
         self.keyed_in_flight: dict[int, KeyType] = {}
         self.aq = _AdmissionQueue()
         self.max_buffered = max(self.window * 64, 4096)
+        self.max_deferred = max(self.window * 16, 64)
         self.item_payloads: dict[int, Any] = {}
         self.source_exhausted = False
         self.completions: queue.Queue[_Completion] = queue.Queue()
@@ -1141,9 +1142,7 @@ class _SyncCollectedRun:
                     self.halt.stop(RunStatus.TIMED_OUT)
                     break
                 while not self.halt.stopped and len(self.in_flight) < self.window:
-                    can_pull = (
-                        len(self.in_flight) + len(self.aq.deferred_heap) < self.window
-                    )
+                    can_pull = len(self.aq.deferred_heap) < self.max_deferred
                     if not can_pull and not self.aq.has_waiting:
                         break
                     if not self._submit_next(allow_pull=can_pull):
@@ -1179,6 +1178,7 @@ class _SyncCollectedRun:
                 unresolved=list(self.in_flight.values()) + unstarted,
                 deferred_heap=self.aq.deferred_heap,
                 key_queues=self.aq.key_queues.values(),
+                defer_attempts=self.aq.defer_attempts,
             )
         finally:
             self._cleanup()
@@ -1322,7 +1322,13 @@ class _SyncCollectedRun:
                         _Completion("payload", idx=item_idx, outcome=outcome)
                     )
                     if outcome.fatal and outcome.error is not None:
-                        halt.stop(RunStatus.ABORTED, error=outcome.error)
+                        halt.stop(
+                            RunStatus.ABORTED,
+                            error=outcome.error,
+                            message=(
+                                f"aborted by stop_on ({type(outcome.error).__name__})"
+                            ),
+                        )
                     return outcome
 
                 ctx_token = _CURRENT_RUN.set(self.run_ctx)
@@ -1371,10 +1377,8 @@ class _SyncCollectedRun:
 
         # 1. Re-admit ready deferred items first.
         now = self.eff_clock.now()
-        while self.aq.deferred_heap and self.aq.deferred_heap[0][0] <= now:
-            _until, d_idx, d_item, _dcount, _dreason = heapq.heappop(
-                self.aq.deferred_heap
-            )
+        while (ready := self.aq.pop_ready(now)) is not None:
+            d_idx, d_item = ready
             if self.keyed is not None:
                 kkey = self.keyed._extract_key(d_item)
                 if kkey not in self.aq.key_queues:
@@ -1517,25 +1521,38 @@ class _SyncCollectedRun:
                     outcome.deferred_until,
                     outcome.deferred_reason,
                     self.max_deferrals,
+                    attempts=outcome.attempts,
                 )
                 if starved is not None:
-                    self.meta[idx] = (0, outcome.duration)
+                    prior = self.aq.take_attempts(idx)
+                    self.meta[idx] = (prior, outcome.duration)
                     self.results[idx] = _Failure(starved)
                     self.failures += 1
                     if self.max_errors is not None and self.failures >= self.max_errors:
-                        self.halt.stop(RunStatus.ABORTED)
+                        self.halt.stop(
+                            RunStatus.ABORTED,
+                            message=(
+                                f"aborted after {self.failures} failures "
+                                f"(max_errors={self.max_errors})"
+                            ),
+                        )
                     self.completed += 1
                     self._report_result(idx)
                     self._report()
                 return
             error = outcome.error
-            self.meta[idx] = (outcome.attempts, outcome.duration)
+            prior = self.aq.take_attempts(idx)
+            self.meta[idx] = (prior + outcome.attempts, outcome.duration)
         if error is not None:
             if outcome is not None and outcome.fatal:
                 self._abort_probe(idx)
                 self.results[idx] = _Failure(error)
                 self.failures += 1
-                self.halt.stop(RunStatus.ABORTED, error=error)
+                self.halt.stop(
+                    RunStatus.ABORTED,
+                    error=error,
+                    message=f"aborted by stop_on ({type(error).__name__})",
+                )
             elif outcome is not None and outcome.stopped:
                 self._abort_probe(idx)
                 self.results[idx] = _Failure(error)
@@ -1553,7 +1570,13 @@ class _SyncCollectedRun:
                 self.results[idx] = _Failure(error)
                 self.failures += 1
                 if self.max_errors is not None and self.failures >= self.max_errors:
-                    self.halt.stop(RunStatus.ABORTED)
+                    self.halt.stop(
+                        RunStatus.ABORTED,
+                        message=(
+                            f"aborted after {self.failures} failures "
+                            f"(max_errors={self.max_errors})"
+                        ),
+                    )
         else:
             assert outcome is not None
             if self.breaker is not None and idx in self.breaker_probe:
@@ -1639,6 +1662,10 @@ class _SyncCollectedRun:
                     idx = self.in_flight.pop(future)
                     self.future_by_idx.pop(idx, None)
                     unstarted.append(idx)
+                    if self.keyed is not None:
+                        kkey = self.keyed_in_flight.pop(idx, None)
+                        if kkey is not None:
+                            self.keyed._release(kkey)
             drain_deadline = time.monotonic() + self.drain
             while self.in_flight:
                 remaining = drain_deadline - time.monotonic()
@@ -1707,11 +1734,7 @@ def _sequential_collected_map(
     engine. ``worker_init`` runs once, here, in the calling thread.
     """
     keyed = rate_limit if isinstance(rate_limit, KeyedLimiter) else None
-    eff_clock = (
-        clock
-        if clock is not None
-        else (keyed._clock if keyed is not None else _SYSTEM_CLOCK)
-    )
+    eff_clock = clock or (keyed._clock if keyed is not None else _SYSTEM_CLOCK)
     bucket = _as_limiter(rate_limit, clock=clock)
     run_stop = stop if stop is not None else StopToken()
     run_ctx = RunContext(limiter=bucket, token=run_stop, caller_stop=caller_stop)
@@ -1737,6 +1760,7 @@ def _sequential_collected_map(
     failures = 0
     aq = _AdmissionQueue()
     max_buffered = 4096
+    max_deferred = 64
     source = iter(items)
     source_exhausted = False
 
@@ -1812,15 +1836,16 @@ def _sequential_collected_map(
                     outcome.deferred_until,
                     outcome.deferred_reason,
                     max_deferrals,
+                    attempts=outcome.attempts,
                 )
                 if starved is not None:
-                    meta[idx] = (0, outcome.duration)
+                    meta[idx] = (aq.take_attempts(idx), outcome.duration)
                     results[idx] = _Failure(starved)
                     failures += 1
                 else:
                     return True
             else:
-                meta[idx] = (outcome.attempts, outcome.duration)
+                meta[idx] = (aq.take_attempts(idx) + outcome.attempts, outcome.duration)
                 if outcome.fatal and outcome.error is not None:
                     results[idx] = _Failure(outcome.error)
                     failures += 1
@@ -1889,8 +1914,8 @@ def _sequential_collected_map(
             # 1. Re-admit ready deferred items.
             now = eff_clock.now()
             ran = False
-            while aq.deferred_heap and aq.deferred_heap[0][0] <= now:
-                _u, d_idx, d_item, _dc, _dr = heapq.heappop(aq.deferred_heap)
+            while (ready := aq.pop_ready(now)) is not None:
+                d_idx, d_item = ready
                 if keyed is not None:
                     dk = keyed._extract_key(d_item)
                     if dk not in aq.key_queues:
@@ -1931,8 +1956,10 @@ def _sequential_collected_map(
                 continue
 
             # 3. Pull next item from source.
-            if not source_exhausted and (
-                keyed is None or aq.buffered_count < max_buffered
+            if (
+                not source_exhausted
+                and len(aq.deferred_heap) < max_deferred
+                and (keyed is None or aq.buffered_count < max_buffered)
             ):
                 try:
                     item = next(source)
@@ -2034,6 +2061,7 @@ def _sequential_collected_map(
             unresolved=[],
             deferred_heap=aq.deferred_heap,
             key_queues=aq.key_queues.values(),
+            defer_attempts=aq.defer_attempts,
         )
     finally:
         if store is not None:
@@ -2061,11 +2089,7 @@ def _sequential_iter(
 ) -> Iterator[ItemResult[Any]]:
     """Streaming twin of the debug engine — inline, inherently ordered."""
     keyed = rate_limit if isinstance(rate_limit, KeyedLimiter) else None
-    eff_clock = (
-        clock
-        if clock is not None
-        else (keyed._clock if keyed is not None else _SYSTEM_CLOCK)
-    )
+    eff_clock = clock or (keyed._clock if keyed is not None else _SYSTEM_CLOCK)
     bucket = _as_limiter(rate_limit, clock=clock)
     run_stop = stop if stop is not None else StopToken()
     run_ctx = RunContext(limiter=bucket, token=run_stop, caller_stop=stop)
@@ -2093,6 +2117,7 @@ def _sequential_iter(
         key = _validate_item_key(item_key(item)) if item_key is not None else None
         kkey = keyed._extract_key(item) if keyed is not None else None
         dcount = 0
+        prior_attempts = 0
         while True:
             if keyed is not None and kkey is not None:
                 while True:
@@ -2122,12 +2147,13 @@ def _sequential_iter(
                     keyed._release(kkey)
             if outcome.deferred_until is not None:
                 until_at = outcome.deferred_until
+                prior_attempts += outcome.attempts
                 dcount += 1
                 if dcount > max_deferrals:
                     outcome = _Outcome(
                         None,
                         Starved(dcount, outcome.deferred_reason),
-                        0,
+                        prior_attempts,
                         outcome.duration,
                     )
                     break
@@ -2139,6 +2165,16 @@ def _sequential_iter(
                     else:
                         eff_clock.sleep(sleep_for)
                 continue
+            if prior_attempts:
+                outcome = _Outcome(
+                    outcome.value,
+                    outcome.error,
+                    prior_attempts + outcome.attempts,
+                    outcome.duration,
+                    refused=outcome.refused,
+                    fatal=outcome.fatal,
+                    stopped=outcome.stopped,
+                )
             break
         result = _item_result(idx, outcome, key=key)
         if on_progress:
@@ -2372,11 +2408,7 @@ def parallel_iter[T, R](
         return
 
     keyed = rate_limit if isinstance(rate_limit, KeyedLimiter) else None
-    eff_clock = (
-        clock
-        if clock is not None
-        else (keyed._clock if keyed is not None else _SYSTEM_CLOCK)
-    )
+    eff_clock = clock or (keyed._clock if keyed is not None else _SYSTEM_CLOCK)
     bucket = _as_limiter(rate_limit, clock=clock)
     run_stop = stop if stop is not None else StopToken()
     run_ctx = RunContext(limiter=bucket, token=run_stop, caller_stop=stop)
@@ -2410,6 +2442,7 @@ def parallel_iter[T, R](
     keyed_in_flight: dict[int, KeyType] = {}
     aq = _AdmissionQueue()
     max_buffered = max(window * 64, 4096)
+    max_deferred = max(window * 16, 64)
     item_payloads: dict[int, Any] = {}
     next_yield = 0
 
@@ -2446,8 +2479,8 @@ def parallel_iter[T, R](
         if halt.stopped or run_stop.stopped:
             return False
         now = eff_clock.now()
-        while aq.deferred_heap and aq.deferred_heap[0][0] <= now:
-            _u, d_idx, d_item, _dc, _dr = heapq.heappop(aq.deferred_heap)
+        while (ready := aq.pop_ready(now)) is not None:
+            d_idx, d_item = ready
             if keyed is not None:
                 dk = keyed._extract_key(d_item)
                 if dk not in aq.key_queues:
@@ -2527,13 +2560,13 @@ def parallel_iter[T, R](
         # key_queues may still re-admit when ordered=True is waiting for
         # next_yield (preventing head-of-line reorder deadlock).
         while len(in_flight) < window:
-            can_pull = len(in_flight) + len(buffered) + len(aq.deferred_heap) < window
+            can_pull = (len(in_flight) + len(buffered) < window) and (
+                len(aq.deferred_heap) < max_deferred
+            )
             need_readmit = aq.has_waiting and (
                 bool(aq.deferred_heap) or (ordered and next_yield not in buffered)
             )
-            if not can_pull and not need_readmit:
-                return
-            if halt.stopped or run_stop.stopped:
+            if (not can_pull and not need_readmit) or halt.stopped or run_stop.stopped:
                 return
             pending_errs, pending_fatal = _failures_pending()
             if pending_fatal:
@@ -2623,13 +2656,14 @@ def parallel_iter[T, R](
                             outcome.deferred_until,
                             outcome.deferred_reason,
                             max_deferrals,
+                            attempts=outcome.attempts,
                         )
                         if starved is None:
                             continue
                         result = ItemResult(
                             idx,
                             error=starved,
-                            attempts=0,
+                            attempts=aq.take_attempts(idx),
                             duration=outcome.duration,
                             key=key,
                         )
@@ -2641,7 +2675,9 @@ def parallel_iter[T, R](
                         if outcome.fatal and outcome.error is not None:
                             fatal_indices.add(idx)
                             halt.stop(RunStatus.ABORTED, error=outcome.error)
-                        result = _item_result(idx, outcome, key=key)
+                        result = _item_result(
+                            idx, outcome, key=key, extra_attempts=aq.take_attempts(idx)
+                        )
                 except Exception as exc:
                     result = ItemResult(idx, error=exc, key=key)
                 keys.pop(idx, None)

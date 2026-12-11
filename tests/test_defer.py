@@ -413,28 +413,49 @@ class TestDeferColdReviewRegressions:
         aout = asyncio.run(_async())
         assert len(aout) <= 2
 
-    def test_deferrals_respect_window_size_backpressure(self) -> None:
-        """Deferred items count toward window_size so generators stay bounded."""
+    def test_deferrals_bound_unbounded_generator_without_stalling_runnable(
+        self,
+    ) -> None:
+        """Issue #91 + bounded memory: deferrals use a separate max_deferred cap."""
+        # 1. Runnable items (4..23) must NOT stall behind 4 deferred items (workers=2).
         clock = FakeClock()
+        seen: dict[int, int] = {}
+        done_at: dict[int, float] = {}
+
+        def work_mixed(i: int) -> int:
+            seen[i] = seen.get(i, 0) + 1
+            if i < 4 and seen[i] == 1:
+                raise Defer.after(2.0, reason="later", clock=clock)
+            done_at[i] = clock.now()
+            return i
+
+        res = parallel_map(work_mixed, range(24), workers=2, clock=clock)
+        assert res.values() == list(range(24))
+        assert max(done_at[i] for i in range(4, 24)) < 0.5
+
+        # 2. Unbounded 500-item generator stays bounded to max_deferred.
         pulled = 0
-        seen: set[int] = set()
+        seen_stream: set[int] = set()
+        sclock = FakeClock()
 
         def gen():
             nonlocal pulled
-            for i in range(50):
+            for i in range(500):
                 pulled += 1
                 yield i
 
-        def work(item: int) -> int:
-            if item not in seen:
-                seen.add(item)
-                raise Defer(until=clock.now() + 1.0, reason="wait")
+        def work_all_defer(item: int) -> int:
+            if item not in seen_stream:
+                seen_stream.add(item)
+                raise Defer.after(1.0, reason="wait", clock=sclock)
             return item
 
-        it = parallel_iter(work, gen(), workers=1, window_size=1, clock=clock)
+        it = parallel_iter(
+            work_all_defer, gen(), workers=1, window_size=1, clock=sclock
+        )
         first = next(it)
         assert first.value == 0
-        assert pulled <= 2  # at most item 0 plus one lookahead after yield
+        assert pulled <= 70  # bounded by max_deferred (64), far below 500
         it.close()
 
         async def _async_stream() -> None:
@@ -444,14 +465,14 @@ class TestDeferColdReviewRegressions:
 
             def agen():
                 nonlocal apull
-                for i in range(50):
+                for i in range(500):
                     apull += 1
                     yield i
 
             async def awork(item: int) -> int:
                 if item not in aseen:
                     aseen.add(item)
-                    raise Defer(until=aclock.now() + 1.0, reason="wait")
+                    raise Defer.after(1.0, reason="wait", clock=aclock)
                 return item
 
             ait = async_parallel_iter(
@@ -459,7 +480,121 @@ class TestDeferColdReviewRegressions:
             )
             first_a = await anext(ait)
             assert first_a.value == 0
-            assert apull <= 2
+            assert apull <= 70
             await ait.aclose()
+
+        asyncio.run(_async_stream())
+
+    def test_defer_preserves_cumulative_attempts_across_retries(self) -> None:
+        """Issue #93.3: attempts before Defer carry into ItemResult.attempts."""
+        clock = FakeClock()
+        calls = 0
+
+        def work(x: int) -> int:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise ConnectionError("transient")
+            if calls == 2:
+                raise Defer.after(1.0, reason="wait", clock=clock)
+            return x * 10
+
+        res = parallel_map(
+            work,
+            [7],
+            retry=Retry(attempts=3, backoff=0, jitter=False, clock=clock),
+            clock=clock,
+            sequential=True,
+        )
+        assert res.values() == [70]
+        # 1 failed ConnectionError + 1 successful call after Defer = 2 attempts.
+        assert res.item_results()[0].attempts == 2
+
+    def test_defer_after_validation(self) -> None:
+        clock = FakeClock(start=10.0)
+        sig = Defer.after(5.0, reason="cool", clock=clock)
+        assert sig.until == 15.0
+        assert sig.reason == "cool"
+        with pytest.raises(ValueError, match="seconds"):
+            Defer.after(-1.0)
+        with pytest.raises(ValueError, match="seconds"):
+            Defer.after(float("nan"))
+
+    def test_defer_cumulative_attempts_on_timeout_and_streaming(self) -> None:
+        """Timed-out deferred items and streaming runs preserve prior retry attempts."""
+        clock = FakeClock()
+        calls = 0
+
+        def fail_then_defer_long(x: int) -> int:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise ConnectionError("transient")
+            raise Defer.after(100.0, reason="far", clock=clock)
+
+        res = parallel_map(
+            fail_then_defer_long,
+            [1],
+            retry=Retry(attempts=3, backoff=0, jitter=False, clock=clock),
+            timeout=1.0,
+            clock=clock,
+            sequential=True,
+        )
+        assert res.status is RunStatus.TIMED_OUT
+        assert len(res.deferred()) == 1
+        assert res.item_results()[0].attempts == 1
+
+        # Streaming sync & async also preserve cumulative attempts across Defer.
+        sclock = FakeClock()
+        scalls = 0
+
+        def swork(x: int) -> int:
+            nonlocal scalls
+            scalls += 1
+            if scalls == 1:
+                raise ConnectionError("transient")
+            if scalls == 2:
+                raise Defer.after(1.0, reason="wait", clock=sclock)
+            return x * 2
+
+        sitems = list(
+            parallel_iter(
+                swork,
+                [5],
+                workers=1,
+                retry=Retry(attempts=3, backoff=0, jitter=False, clock=sclock),
+                clock=sclock,
+            )
+        )
+        assert len(sitems) == 1
+        assert sitems[0].value == 10
+        assert sitems[0].attempts == 2
+
+        async def _async_stream() -> None:
+            aclock = FakeClock()
+            acalls = 0
+
+            async def awork(x: int) -> int:
+                nonlocal acalls
+                acalls += 1
+                if acalls == 1:
+                    raise ConnectionError("transient")
+                if acalls == 2:
+                    raise Defer.after(1.0, reason="wait", clock=aclock)
+                return x * 3
+
+            aitems = [
+                r
+                async for r in async_parallel_iter(
+                    awork,
+                    [5],
+                    concurrency=1,
+                    retry=Retry(attempts=3, backoff=0, jitter=False, clock=aclock),
+                    clock=aclock,
+                )
+            ]
+            assert len(aitems) == 1
+            assert aitems[0].value == 15
+            assert aitems[0].attempts == 2
 
         asyncio.run(_async_stream())

@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import heapq
 import math
 import time
 from collections.abc import (
@@ -419,7 +418,7 @@ async def _async_execute_outcome(
             return _Outcome(
                 None,
                 None,
-                0,
+                made - 1,
                 now_fn() - start,
                 deferred_until=defer_sig.until,
                 deferred_reason=defer_sig.reason,
@@ -705,6 +704,7 @@ class _AsyncCollectedRun:
         "keyed_in_flight",
         "aq",
         "max_buffered",
+        "max_deferred",
         "item_payloads",
         "completions",
         "completed",
@@ -783,6 +783,7 @@ class _AsyncCollectedRun:
         self.keyed_in_flight: dict[int, KeyType] = {}
         self.aq = _AdmissionQueue()
         self.max_buffered = max(self.window * 64, 4096)
+        self.max_deferred = max(self.window * 16, 64)
         self.item_payloads: dict[int, Any] = {}
         self.completions: asyncio.Queue[_Completion] = asyncio.Queue()
         self.completed = 0
@@ -854,6 +855,7 @@ class _AsyncCollectedRun:
                 unresolved=list(self.in_flight.values()) + unstarted_indices,
                 deferred_heap=self.aq.deferred_heap,
                 key_queues=self.aq.key_queues.values(),
+                defer_attempts=self.aq.defer_attempts,
             )
         finally:
             await self._cleanup()
@@ -987,7 +989,11 @@ class _AsyncCollectedRun:
             _Completion("payload", idx=idx, handle=task, outcome=outcome)
         )
         if outcome.fatal and outcome.error is not None:
-            self.halt.stop(RunStatus.ABORTED, error=outcome.error)
+            self.halt.stop(
+                RunStatus.ABORTED,
+                error=outcome.error,
+                message=f"aborted by stop_on ({type(outcome.error).__name__})",
+            )
         return outcome
 
     def _consume_completion(self, event: _Completion) -> None:
@@ -1034,27 +1040,41 @@ class _AsyncCollectedRun:
                 outcome.deferred_until,
                 outcome.deferred_reason,
                 self.max_deferrals,
+                attempts=outcome.attempts,
             )
             if starved is not None:
-                self.meta[idx] = (0, outcome.duration)
+                self.meta[idx] = (self.aq.take_attempts(idx), outcome.duration)
                 self.results[idx] = _Failure(starved)
                 self.failures += 1
                 if self.max_errors is not None and self.failures >= self.max_errors:
-                    self.halt.stop(RunStatus.ABORTED)
+                    self.halt.stop(
+                        RunStatus.ABORTED,
+                        message=(
+                            f"aborted after {self.failures} failures "
+                            f"(max_errors={self.max_errors})"
+                        ),
+                    )
                 self.completed += 1
                 self._report_result(idx)
                 self._report()
             return
         else:
             error = outcome.error
-            self.meta[idx] = (outcome.attempts, outcome.duration)
+            self.meta[idx] = (
+                self.aq.take_attempts(idx) + outcome.attempts,
+                outcome.duration,
+            )
 
         if error is not None:
             if outcome is not None and outcome.fatal:
                 self._abort_probe(idx)
                 self.results[idx] = _Failure(error)
                 self.failures += 1
-                self.halt.stop(RunStatus.ABORTED, error=error)
+                self.halt.stop(
+                    RunStatus.ABORTED,
+                    error=error,
+                    message=f"aborted by stop_on ({type(error).__name__})",
+                )
             elif outcome is not None and outcome.stopped:
                 self._abort_probe(idx)
                 self.results[idx] = _Failure(error)
@@ -1072,7 +1092,13 @@ class _AsyncCollectedRun:
                 self.results[idx] = _Failure(error)
                 self.failures += 1
                 if self.max_errors is not None and self.failures >= self.max_errors:
-                    self.halt.stop(RunStatus.ABORTED)
+                    self.halt.stop(
+                        RunStatus.ABORTED,
+                        message=(
+                            f"aborted after {self.failures} failures "
+                            f"(max_errors={self.max_errors})"
+                        ),
+                    )
         else:
             assert outcome is not None
             if self.breaker is not None and idx in self.breaker_probe:
@@ -1170,8 +1196,8 @@ class _AsyncCollectedRun:
 
         # 1. Re-admit ready deferred items.
         now = self.eff_clock.now()
-        while self.aq.deferred_heap and self.aq.deferred_heap[0][0] <= now:
-            _u, d_idx, d_item, _dc, _dr = heapq.heappop(self.aq.deferred_heap)
+        while (ready := self.aq.pop_ready(now)) is not None:
+            d_idx, d_item = ready
             if self.keyed is not None:
                 dk = self.keyed._extract_key(d_item)
                 if dk not in self.aq.key_queues:
@@ -1312,9 +1338,7 @@ class _AsyncCollectedRun:
     async def _drive(self) -> None:
         while True:
             while not self.halt.stopped and len(self.in_flight) < self.window:
-                can_pull = (
-                    len(self.in_flight) + len(self.aq.deferred_heap) < self.window
-                )
+                can_pull = len(self.aq.deferred_heap) < self.max_deferred
                 if not can_pull and not self.aq.has_waiting:
                     break
                 if not await self._submit_next(allow_pull=can_pull):
@@ -1368,7 +1392,12 @@ class _AsyncCollectedRun:
         unstarted_indices: list[int] = []
         to_cancel = [t for t in list(self.in_flight) if t not in self.started]
         for t in to_cancel:
-            unstarted_indices.append(self.in_flight.pop(t))
+            c_idx = self.in_flight.pop(t)
+            unstarted_indices.append(c_idx)
+            if self.keyed is not None:
+                kkey = self.keyed_in_flight.pop(c_idx, None)
+                if kkey is not None:
+                    self.keyed._release(kkey)
             t.cancel()
         if to_cancel:
             await asyncio.gather(*to_cancel, return_exceptions=True)
@@ -1532,11 +1561,7 @@ async def async_parallel_iter[T, R](
     )
 
     keyed = rate_limit if isinstance(rate_limit, KeyedLimiter) else None
-    eff_clock = (
-        clock
-        if clock is not None
-        else (keyed._clock if keyed is not None else _SYSTEM_CLOCK)
-    )
+    eff_clock = clock or (keyed._clock if keyed is not None else _SYSTEM_CLOCK)
     window = window_size if window_size is not None else 2 * concurrency
     semaphore = asyncio.Semaphore(concurrency)
     limiter = _as_limiter(rate_limit, clock=clock)
@@ -1583,6 +1608,7 @@ async def async_parallel_iter[T, R](
     keyed_in_flight: dict[int, KeyType] = {}
     aq = _AdmissionQueue()
     max_buffered = max(window * 64, 4096)
+    max_deferred = max(window * 16, 64)
     item_payloads: dict[int, Any] = {}
     next_yield = 0
 
@@ -1609,17 +1635,16 @@ async def async_parallel_iter[T, R](
         if max_errors is not None and failures >= max_errors:
             return
         now = eff_clock.now()
-        while (
-            aq.deferred_heap
-            and aq.deferred_heap[0][0] <= now
-            and len(in_flight) < window
-        ):
+        while len(in_flight) < window:
             can_slot = len(in_flight) + len(buffered) < window or (
                 ordered and next_yield not in buffered
             )
             if not can_slot:
                 break
-            _u, d_idx, d_item, _dc, _dr = heapq.heappop(aq.deferred_heap)
+            ready = aq.pop_ready(now)
+            if ready is None:
+                break
+            d_idx, d_item = ready
             if keyed is not None:
                 dk = keyed._extract_key(d_item)
                 if dk not in aq.key_queues:
@@ -1664,7 +1689,8 @@ async def async_parallel_iter[T, R](
             and not halt.stopped
             and not run_stop.stopped
             and (max_errors is None or failures < max_errors)
-            and len(in_flight) + len(buffered) + len(aq.deferred_heap) < window
+            and len(in_flight) + len(buffered) < window
+            and len(aq.deferred_heap) < max_deferred
             and (keyed is None or aq.buffered_count < max_buffered)
         ):
             pull = asyncio.create_task(_pull_once())
@@ -1787,13 +1813,14 @@ async def async_parallel_iter[T, R](
                             outcome.deferred_until,
                             outcome.deferred_reason,
                             max_deferrals,
+                            attempts=outcome.attempts,
                         )
                         if starved is None:
                             continue
                         result = ItemResult(
                             idx,
                             error=starved,
-                            attempts=0,
+                            attempts=aq.take_attempts(idx),
                             duration=outcome.duration,
                             key=key,
                         )
@@ -1805,7 +1832,9 @@ async def async_parallel_iter[T, R](
                         if outcome.fatal and outcome.error is not None:
                             fatal_indices.add(idx)
                             halt.stop(RunStatus.ABORTED, error=outcome.error)
-                        result = _item_result(idx, outcome, key=key)
+                        result = _item_result(
+                            idx, outcome, key=key, extra_attempts=aq.take_attempts(idx)
+                        )
                 except Exception as exc:
                     result = ItemResult(idx, error=exc, key=key)
                 keys.pop(idx, None)

@@ -47,21 +47,29 @@ class _RunStop:
     ``interrupt="stop"``) flips the same unified stop state.
     """
 
-    __slots__ = ("_lock", "reason", "error", "_on_stop")
+    __slots__ = ("_lock", "reason", "error", "message", "_on_stop")
 
     def __init__(self, on_stop: Callable[[], None] | None = None) -> None:
         self._lock = threading.Lock()
         self.reason: RunStatus | None = None
         self.error: Exception | None = None
+        self.message: str | None = None
         self._on_stop = on_stop
 
-    def stop(self, reason: RunStatus, *, error: Exception | None = None) -> None:
+    def stop(
+        self,
+        reason: RunStatus,
+        *,
+        error: Exception | None = None,
+        message: str | None = None,
+    ) -> None:
         assert reason is not RunStatus.COMPLETED  # completion isn't a *stop*
         fire = False
         with self._lock:
             if self.reason is None:
                 self.reason = reason
                 self.error = error
+                self.message = message
                 fire = True
         if fire and self._on_stop is not None:
             self._on_stop()
@@ -185,7 +193,7 @@ def _mark_timeout_indices(
 def _stop_outcome_error(halt: _RunStop | None, msg: str) -> Exception:
     """Build the outcome exception matching the run's recorded stop reason."""
     if halt is not None and halt.aborted:
-        return Aborted(msg)
+        return Aborted(halt.message or msg)
     if halt is not None and halt.timed_out:
         return TimeoutError(msg)
     return Cancelled(msg)
@@ -221,6 +229,7 @@ class _AdmissionQueue:
         "key_queues",
         "buffered_count",
         "defer_counts",
+        "defer_attempts",
         "next_wake",
         "has_in_flight_blocked",
     )
@@ -230,12 +239,20 @@ class _AdmissionQueue:
         self.key_queues: OrderedDict[Any, deque[tuple[int, Any]]] = OrderedDict()
         self.buffered_count = 0
         self.defer_counts: dict[int, int] = {}
+        self.defer_attempts: dict[int, int] = {}
         self.next_wake: float | None = None
         self.has_in_flight_blocked = False
 
     @property
     def has_waiting(self) -> bool:
         return bool(self.deferred_heap or self.key_queues)
+
+    def pop_ready(self, now: float) -> tuple[int, Any] | None:
+        """Pop the earliest ready deferred ``(idx, item)`` at or before *now*."""
+        if self.deferred_heap and self.deferred_heap[0][0] <= now:
+            _u, d_idx, d_item, _dc, _dr = heapq.heappop(self.deferred_heap)
+            return d_idx, d_item
+        return None
 
     def record_defer(
         self,
@@ -244,8 +261,11 @@ class _AdmissionQueue:
         until: float,
         reason: str,
         max_deferrals: int,
+        attempts: int = 0,
     ) -> Starved | None:
         """Record one deferral; return ``Starved`` if *max_deferrals* is exceeded."""
+        if attempts > 0:
+            self.defer_attempts[idx] = self.defer_attempts.get(idx, 0) + attempts
         dcount = self.defer_counts.get(idx, 0) + 1
         self.defer_counts[idx] = dcount
         if dcount > max_deferrals:
@@ -253,9 +273,14 @@ class _AdmissionQueue:
         heapq.heappush(self.deferred_heap, (until, idx, item, dcount, reason))
         return None
 
+    def take_attempts(self, idx: int) -> int:
+        """Return and clear cumulative attempts accrued before prior deferrals."""
+        return self.defer_attempts.pop(idx, 0)
+
     def clear_defer(self, idx: int) -> None:
-        """Drop per-item deferral count once *idx* reaches a terminal outcome."""
+        """Drop per-item deferral state once *idx* reaches a terminal outcome."""
         self.defer_counts.pop(idx, None)
+        self.defer_attempts.pop(idx, None)
 
     def enqueue_key(self, kkey: Any, idx: int, item: Any) -> None:
         """Append *(idx, item)* to *kkey*'s FIFO queue."""
@@ -297,6 +322,7 @@ def _fill_collected_aftermath(
     unresolved: list[int],
     deferred_heap: Iterable[tuple[float, int, Any, int, str]],
     key_queues: Iterable[Iterable[tuple[int, Any]]],
+    defer_attempts: dict[int, int] | None = None,
 ) -> None:
     """Populate unresolved, deferred, and unseen sized slots after a run ends.
 
@@ -306,6 +332,8 @@ def _fill_collected_aftermath(
     for d_until, d_idx, _d_item, _dcount, d_reason in deferred_heap:
         if results[d_idx] is _PENDING:
             results[d_idx] = _Failure(Deferred(d_until, d_reason))
+            if defer_attempts and d_idx in defer_attempts:
+                meta[d_idx] = (defer_attempts[d_idx], meta[d_idx][1])
     all_unresolved = list(unresolved)
     for q in key_queues:
         for q_idx, _q_item in q:

@@ -629,3 +629,73 @@ class TestColdReviewRegressions:
         res = parallel_map(outer, [1, 10], rate_limit=outer_lim, sequential=True)
         assert res.values() == [[2, 4], [20, 22]]
         assert current_run() is None
+
+    def test_current_run_wait_wakes_immediately_on_stop_during_long_pause(self) -> None:
+        """Issue #90: ctx.wait() / ctx.wait_async() must wake immediately on stop."""
+        lim = Limiter(RateLimit(100, "second"))
+        tok = StopToken()
+        out: dict[str, Any] = {}
+
+        def task(i: int) -> int:
+            ctx = current_run()
+            assert ctx is not None and ctx.limiter is not None
+            ctx.limiter.pause(5.0)
+            threading.Timer(0.05, tok.stop).start()
+            t0 = time.monotonic()
+            granted = ctx.wait()
+            out.update(
+                waited=time.monotonic() - t0,
+                granted=granted,
+                stopped=ctx.stopped,
+            )
+            return i
+
+        res = parallel_map(task, [0], workers=1, rate_limit=lim, stop=tok, drain=0.5)
+        assert res.status is RunStatus.CANCELLED
+        assert out["granted"] is False
+        assert out["stopped"] is True
+        assert out["waited"] < 0.5  # woke on stop, did NOT sleep 5.0s
+
+        async def _async_case() -> None:
+            alim = Limiter(RateLimit(100, "second"))
+            atok = StopToken()
+            aout: dict[str, Any] = {}
+
+            async def atask(i: int) -> int:
+                ctx = current_run()
+                assert ctx is not None and ctx.limiter is not None
+                ctx.limiter.pause(5.0)
+                loop = asyncio.get_running_loop()
+                loop.call_later(0.05, atok.stop)
+                t0 = time.monotonic()
+                granted = await ctx.wait_async()
+                aout.update(
+                    waited=time.monotonic() - t0,
+                    granted=granted,
+                    stopped=ctx.stopped,
+                )
+                return i
+
+            ares = await async_parallel_map(
+                atask, [0], concurrency=1, rate_limit=alim, stop=atok, drain=0.5
+            )
+            assert ares.status is RunStatus.CANCELLED
+            assert aout["granted"] is False
+            assert aout["stopped"] is True
+            assert aout["waited"] < 0.5
+
+        asyncio.run(_async_case())
+
+    def test_run_context_wait_validates_timeout(self) -> None:
+        tok = StopToken()
+        ctx = RunContext(limiter=None, token=tok)
+        for bad in (-1.0, float("nan"), float("inf"), True):
+            with pytest.raises(ValueError, match="timeout"):
+                ctx.wait(timeout=bad)
+            with pytest.raises(ValueError, match="timeout"):
+                asyncio.run(ctx.wait_async(timeout=bad))
+        assert ctx.wait(timeout=0.0) is True
+        assert asyncio.run(ctx.wait_async(timeout=0.0)) is True
+        tok.stop()
+        assert ctx.wait(timeout=0.0) is False
+        assert asyncio.run(ctx.wait_async(timeout=0.0)) is False

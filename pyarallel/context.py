@@ -14,7 +14,10 @@ returns the enclosing run's ``RunContext``:
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import contextvars
+import math
 import threading
 
 from .limiter import Limiter
@@ -76,6 +79,107 @@ class RunContext:
         self._token.stop()
         if self._caller_stop is not None and self._caller_stop is not self._token:
             self._caller_stop.stop()
+
+    def _validate_timeout(self, timeout: float | None) -> None:
+        if timeout is not None and (
+            isinstance(timeout, bool)
+            or not isinstance(timeout, (int, float))
+            or not math.isfinite(timeout)
+            or timeout < 0
+        ):
+            raise ValueError(
+                f"wait timeout must be a finite float >= 0 (or None), got {timeout!r}"
+            )
+
+    def _wait_stop(self, timeout: float) -> bool:
+        if self.stopped:
+            return True
+        if self._caller_stop is None or self._caller_stop is self._token:
+            return self._token._wait(timeout) or self.stopped
+        ev = threading.Event()
+        u1 = self._token._register(ev.set)
+        u2 = self._caller_stop._register(ev.set)
+        try:
+            if self.stopped:
+                return True
+            ev.wait(timeout)
+            return self.stopped
+        finally:
+            u1()
+            u2()
+
+    def wait(self, timeout: float | None = None) -> bool:
+        """Take one token from the run's limiter, waking immediately on stop.
+
+        Returns ``False`` if the run stops or *timeout* expires before a token
+        is granted; returns ``True`` when granted (or when no ``Limiter`` is
+        active, including under ``KeyedLimiter``/``Bulkhead``, and the run is
+        not stopped). Prefer this over ``ctx.limiter.wait()`` inside
+        multi-request tasks so long ``Retry-After`` pauses unblock at once on
+        ``Ctrl-C``, ``stop_on=``, or ``StopToken.stop()``.
+        """
+        self._validate_timeout(timeout)
+        if self.stopped:
+            return False
+        if self._limiter is None:
+            return True
+        return self._limiter._wait_interruptible(
+            timeout=timeout, stop_wait=self._wait_stop
+        )
+
+    async def wait_async(self, timeout: float | None = None) -> bool:  # noqa: ASYNC109
+        """Async twin of :meth:`wait`: acquire a token, waking on run stop.
+
+        Returns ``False`` if the run stops or *timeout* expires; returns
+        ``True`` when granted (or when no ``Limiter`` is active and not stopped).
+        """
+        self._validate_timeout(timeout)
+        if self.stopped:
+            return False
+        if self._limiter is None:
+            return True
+        lim = self._limiter
+        deadline = (lim._clock.now() + timeout) if timeout is not None else None
+        loop = asyncio.get_running_loop()
+        stop_ev = asyncio.Event()
+
+        def _wake() -> None:
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(stop_ev.set)
+
+        unreg_token = self._token._register(_wake)
+        unreg_caller = (
+            self._caller_stop._register(_wake)
+            if self._caller_stop is not None and self._caller_stop is not self._token
+            else None
+        )
+        wait_task: asyncio.Task[bool] | None = None
+        stop_task: asyncio.Task[bool] | None = None
+        try:
+            if self.stopped:
+                return False
+            wait_task = asyncio.create_task(lim._wait_async_deadline(deadline))
+            stop_task = asyncio.create_task(stop_ev.wait())
+            done, _ = await asyncio.wait(
+                {wait_task, stop_task}, return_when=asyncio.FIRST_COMPLETED
+            )
+            if stop_task in done or self.stopped:
+                return False
+            return wait_task.result()
+        finally:
+            unreg_token()
+            if unreg_caller is not None:
+                unreg_caller()
+            for t in (wait_task, stop_task):
+                if t is not None:
+                    if not t.done():
+                        t.cancel()
+                        with contextlib.suppress(asyncio.CancelledError):
+                            await t
+                    elif not t.cancelled():
+                        # Retrieve any concurrent exception so asyncio never
+                        # logs an unretrieved task exception on stop races.
+                        t.exception()
 
 
 def current_run() -> RunContext | None:

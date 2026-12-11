@@ -31,6 +31,8 @@ class RunContext:
     @property
     def stop_reason(self) -> str | None: ...
     def stop(self, reason: str | None = None) -> None: ...
+    def wait(self, timeout: float | None = None) -> bool: ...
+    async def wait_async(self, timeout: float | None = None) -> bool: ...
 ```
 
 Returns the active `RunContext` via a `contextvar` inside thread-executor, `sequential=True`, and `async_parallel_*` tasks (returns `None` outside a run or inside `process` / `interpreter` workers).
@@ -39,6 +41,7 @@ Returns the active `RunContext` via a `contextvar` inside thread-executor, `sequ
 - **`ctx.stopped`**: `True` once any stop condition has fired.
 - **`ctx.stop_reason`**: optional reason string passed to `ctx.stop(reason)`.
 - **`ctx.stop(reason=None)`**: cooperatively stops the current run (and flips any caller `StopToken`).
+- **`ctx.wait(timeout=None)` / `await ctx.wait_async(timeout=None)`**: take one token from `ctx.limiter` while waking immediately and returning `False` if the enclosing run stops (prefer these over calling `ctx.limiter.wait()` directly inside tasks when long `Retry-After` pauses can occur). On unthrottled runs (`ctx.limiter is None`), returns `not ctx.stopped`.
 
 ---
 
@@ -48,6 +51,14 @@ Returns the active `RunContext` via a `contextvar` inside thread-executor, `sequ
 ```python
 class Defer(Exception):
     def __init__(self, *, until: float, reason: str = "") -> None: ...
+    @classmethod
+    def after(
+        cls,
+        seconds: float,
+        *,
+        reason: str = "",
+        clock: Clock | None = None,
+    ) -> Defer: ...
     until: float
     reason: str
 
@@ -60,7 +71,7 @@ class Starved(RuntimeError):
     reason: str
 ```
 
-- **`raise Defer(until=..., reason=...)`**: raised inside a task (or helper) to return the item to the engine's deferred heap until `until` (in the run's clock domain, `time.monotonic()` by default or `clock.now()`). `Retry` never catches `Defer`, zero attempts are spent, and worker slots are freed immediately.
+- **`raise Defer(until=..., reason=...)` / `raise Defer.after(seconds, reason=..., clock=...)`**: raised inside a task (or helper) to return the item to the engine's deferred heap until `until` (in the run's clock domain, `time.monotonic()` by default or `clock.now()`). Use `Defer.after(seconds, ...)` when you have a relative duration. `Retry` never catches `Defer`, zero extra attempts are spent on deferral itself (prior retry attempts are preserved cumulatively in `ItemResult.attempts`), and worker slots are freed immediately.
 - **`Deferred`**: marks items still waiting in the deferred heap when the run ends early (`timeout=`, `StopToken`, `max_errors`, `stop_on`). Accessible via `result.deferred() -> list[tuple[int, Deferred]]` and never committed to a checkpoint.
 - **`Starved`**: marks an item that exceeded `max_deferrals` (default `12`).
 

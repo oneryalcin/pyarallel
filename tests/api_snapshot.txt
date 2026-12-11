@@ -75,6 +75,8 @@ RunContext (class)(*, limiter: 'Limiter | None', token: 'StopToken', caller_stop
   RunContext.stop(self, reason: 'str | None' = None) -> 'None'
   RunContext.stop_reason (property)
   RunContext.stopped (property)
+  RunContext.wait(self, timeout: 'float | None' = None) -> 'bool'
+  RunContext.wait_async(self, timeout: 'float | None' = None) -> 'bool'
 RunStatus (enum): COMPLETED, TIMED_OUT, ABORTED, CANCELLED
 Skipped (exception, bases: RuntimeError)
 SqliteLimiterBackend (class)(path: 'str | Path', *, busy_timeout: 'float' = 10.0) -> 'None'
