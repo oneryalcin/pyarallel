@@ -199,6 +199,14 @@ def _stop_outcome_error(halt: _RunStop | None, msg: str) -> Exception:
     return Cancelled(msg)
 
 
+def _abort_limiter_backend(halt: _RunStop | None, exc: Exception) -> str:
+    """Latch a fail-closed ABORTED stop for a ``LimiterBackend`` failure."""
+    msg = f"aborted by limiter backend ({type(exc).__name__})"
+    if halt is not None:
+        halt.stop(RunStatus.ABORTED, error=exc, message=msg)
+    return msg
+
+
 @dataclass(slots=True, frozen=True)
 class _Completion:
     """One event on a collected driver's completion queue.
@@ -349,9 +357,13 @@ def _fill_collected_aftermath(
                 keys.append(None)
     elif halt.aborted:
         reason = (
-            f"aborted by stop_on ({type(halt.error).__name__})"
-            if halt.error is not None
-            else f"aborted after {failures} failures (max_errors={max_errors})"
+            halt.message
+            if halt.message is not None
+            else (
+                f"aborted by stop_on ({type(halt.error).__name__})"
+                if halt.error is not None
+                else f"aborted after {failures} failures (max_errors={max_errors})"
+            )
         )
         for idx in all_unresolved:
             if results[idx] is _PENDING:

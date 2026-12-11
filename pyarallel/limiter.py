@@ -431,7 +431,18 @@ class Limiter:
         caller that abandons the wait leaks no capacity).
         """
         if self._backend is not None:
-            return max(0.0, float(self._backend.acquire(self._key, self._spec)))
+            raw = self._backend.acquire(self._key, self._spec)
+            if (
+                isinstance(raw, bool)
+                or not isinstance(raw, (int, float))
+                or not math.isfinite(raw)
+                or raw < 0
+            ):
+                raise ValueError(
+                    f"LimiterBackend.acquire() must return a finite delay >= 0, "
+                    f"got {raw!r}"
+                )
+            return float(raw)
         with self._lock:
             now = self._clock.now()
             if self._not_before > now:
@@ -578,11 +589,12 @@ def _backend_key_str(key: KeyType) -> str:
 
 
 class _KeyBucket:
-    __slots__ = ("limiter", "in_flight")
+    __slots__ = ("limiter", "in_flight", "waiters")
 
     def __init__(self, limiter: Limiter | None) -> None:
         self.limiter = limiter
         self.in_flight = 0
+        self.waiters = 0
 
 
 class KeyedLimiter:
@@ -702,7 +714,7 @@ class KeyedLimiter:
             victim: KeyType | None = None
             skipped: list[KeyType] = []
             for candidate, entry in self._keys.items():
-                if candidate == exclude or entry.in_flight > 0:
+                if candidate == exclude or entry.in_flight > 0 or entry.waiters > 0:
                     skipped.append(candidate)
                     if len(skipped) >= 8:
                         break
@@ -903,8 +915,29 @@ class KeyedLimiter:
 
     def _limiter_for_key(self, key: KeyType) -> Limiter | None:
         with self._lock:
+            if self._default_rate is None and key not in self._rate_overrides:
+                return None
             entry = self._get_entry_locked(key)
             return entry.limiter
+
+    def _pin_key_limiter(
+        self, key: KeyType
+    ) -> tuple[_KeyBucket | None, Limiter | None]:
+        """Return ``(entry, limiter)`` with *entry* pinned against LRU eviction."""
+        with self._lock:
+            if self._default_rate is None and key not in self._rate_overrides:
+                return None, None
+            entry = self._get_entry_locked(key)
+            if entry.limiter is None:
+                return None, None
+            entry.waiters += 1
+            return entry, entry.limiter
+
+    def _unpin_key_limiter(self, entry: _KeyBucket | None) -> None:
+        if entry is None:
+            return
+        with self._lock:
+            entry.waiters = max(0, entry.waiters - 1)
 
     def in_flight(self, key: KeyType) -> int:
         """Current number of in-flight items for *key*."""

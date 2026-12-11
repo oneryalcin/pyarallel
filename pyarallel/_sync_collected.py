@@ -161,7 +161,10 @@ class _SyncCollectedRun:
         self.bucket = _as_limiter(rate_limit, clock=clock)
         self.run_stop = stop if stop is not None else StopToken()
         self.run_ctx = RunContext(
-            limiter=self.bucket, token=self.run_stop, caller_stop=caller_stop
+            limiter=self.bucket,
+            token=self.run_stop,
+            caller_stop=caller_stop,
+            keyed_limiter=self.keyed,
         )
         self.halt = _RunStop(on_stop=self.run_ctx.stop)
         self.task_fn = _build_task_fn(
@@ -346,6 +349,24 @@ class _SyncCollectedRun:
             self._consume_completion(event)
             drained += 1
 
+    def _abort_backend(self, exc: Exception, idx: int | None = None) -> None:
+        msg = f"aborted by limiter backend ({type(exc).__name__})"
+        self.halt.stop(RunStatus.ABORTED, error=exc, message=msg)
+        if idx is not None and self.results[idx] is _PENDING:
+            self.results[idx] = _Failure(_stop_outcome_error(self.halt, msg))
+
+    def _try_admit_keyed(
+        self, kkey: KeyType, idx: int | None = None
+    ) -> tuple[bool, float] | None:
+        assert self.keyed is not None
+        if self.keyed._backend is None:
+            return self.keyed._try_admit(kkey)
+        try:
+            return self.keyed._try_admit(kkey)
+        except Exception as exc:
+            self._abort_backend(exc, idx)
+            return None
+
     def _launch_item(self, idx: int, item: Any, kkey: KeyType | None) -> bool:
         """Apply breaker/global-limiter admission and submit *item* to the pool."""
         keyed_held = self.keyed is not None and kkey is not None
@@ -371,9 +392,21 @@ class _SyncCollectedRun:
                     if self.deadline is not None
                     else None
                 )
-                if not self.bucket._wait_interruptible(
-                    timeout=budget, stop_wait=self.run_stop._wait
-                ):
+                try:
+                    granted = self.bucket._wait_interruptible(
+                        timeout=budget, stop_wait=self.run_stop._wait
+                    )
+                except Exception as exc:
+                    if self.bucket._backend is None:
+                        raise
+                    self._abort_probe(idx)
+                    if keyed_held:
+                        assert self.keyed is not None and kkey is not None
+                        keyed_held = False
+                        self.keyed._release(kkey)
+                    self._abort_backend(exc, idx)
+                    return False
+                if not granted:
                     self._abort_probe(idx)
                     if keyed_held:
                         assert self.keyed is not None and kkey is not None
@@ -498,7 +531,10 @@ class _SyncCollectedRun:
             if self.keyed is not None:
                 kkey = self.keyed._extract_key(d_item)
                 if kkey not in self.aq.key_queues:
-                    admitted, _delay = self.keyed._try_admit(kkey)
+                    res = self._try_admit_keyed(kkey, d_idx)
+                    if res is None:
+                        return False
+                    admitted, _delay = res
                     if admitted:
                         if self._launch_item(d_idx, d_item, kkey):
                             return True
@@ -517,7 +553,10 @@ class _SyncCollectedRun:
         if self.keyed is not None and self.aq.key_queues:
             for kkey in list(self.aq.key_queues.keys()):
                 while kkey in self.aq.key_queues:
-                    admitted, delay = self.keyed._try_admit(kkey)
+                    res = self._try_admit_keyed(kkey)
+                    if res is None:
+                        return False
+                    admitted, delay = res
                     if admitted:
                         q_idx, q_item = self.aq.dequeue_key(kkey)
                         if self._launch_item(q_idx, q_item, kkey):
@@ -590,7 +629,10 @@ class _SyncCollectedRun:
             if self.keyed is not None:
                 kkey = self.keyed._extract_key(item)
                 if kkey not in self.aq.key_queues:
-                    admitted, delay = self.keyed._try_admit(kkey)
+                    res = self._try_admit_keyed(kkey, idx)
+                    if res is None:
+                        return False
+                    admitted, delay = res
                     if admitted:
                         if self._launch_item(idx, item, kkey):
                             return True
@@ -905,7 +947,10 @@ class _SequentialCollectedRun:
         self.bucket = _as_limiter(rate_limit, clock=clock)
         self.run_stop = stop if stop is not None else StopToken()
         self.run_ctx = RunContext(
-            limiter=self.bucket, token=self.run_stop, caller_stop=caller_stop
+            limiter=self.bucket,
+            token=self.run_stop,
+            caller_stop=caller_stop,
+            keyed_limiter=self.keyed,
         )
         self.halt = _RunStop(on_stop=self.run_ctx.stop)
         self.task_fn = _build_task_fn(
@@ -972,9 +1017,16 @@ class _SequentialCollectedRun:
                     if self.deadline is not None
                     else None
                 )
-                if not self.bucket._wait_interruptible(
-                    timeout=budget, stop_wait=self.run_stop._wait
-                ):
+                try:
+                    granted = self.bucket._wait_interruptible(
+                        timeout=budget, stop_wait=self.run_stop._wait
+                    )
+                except Exception as exc:
+                    if self.bucket._backend is None:
+                        raise
+                    self._abort_backend(exc, idx)
+                    return False
+                if not granted:
                     if self.run_stop.stopped:
                         self.results[idx] = _Failure(
                             _stop_outcome_error(
@@ -1078,6 +1130,24 @@ class _SequentialCollectedRun:
             return False
         return True
 
+    def _abort_backend(self, exc: Exception, idx: int | None = None) -> None:
+        msg = f"aborted by limiter backend ({type(exc).__name__})"
+        self.halt.stop(RunStatus.ABORTED, error=exc, message=msg)
+        if idx is not None and self.results[idx] is _PENDING:
+            self.results[idx] = _Failure(_stop_outcome_error(self.halt, msg))
+
+    def _try_admit_keyed(
+        self, kkey: KeyType, idx: int | None = None
+    ) -> tuple[bool, float] | None:
+        assert self.keyed is not None
+        if self.keyed._backend is None:
+            return self.keyed._try_admit(kkey)
+        try:
+            return self.keyed._try_admit(kkey)
+        except Exception as exc:
+            self._abort_backend(exc, idx)
+            return None
+
     def _drain_ready_deferred(self) -> bool:
         now = self.eff_clock.now()
         ran = False
@@ -1086,7 +1156,10 @@ class _SequentialCollectedRun:
             if self.keyed is not None:
                 dk = self.keyed._extract_key(d_item)
                 if dk not in self.aq.key_queues:
-                    adm, _del = self.keyed._try_admit(dk)
+                    res = self._try_admit_keyed(dk, d_idx)
+                    if res is None:
+                        break
+                    adm, _del = res
                     if adm:
                         ran = True
                         if not self._run_item(d_idx, d_item, dk):
@@ -1106,7 +1179,10 @@ class _SequentialCollectedRun:
         if self.keyed is None or not self.aq.key_queues:
             return False, earliest_delay
         for kkey in list(self.aq.key_queues.keys()):
-            adm, delay = self.keyed._try_admit(kkey)
+            res = self._try_admit_keyed(kkey)
+            if res is None:
+                return False, earliest_delay
+            adm, delay = res
             if adm:
                 q_idx, q_item = self.aq.dequeue_key(kkey)
                 self._run_item(q_idx, q_item, kkey)
@@ -1168,7 +1244,10 @@ class _SequentialCollectedRun:
         if self.keyed is not None:
             kkey = self.keyed._extract_key(item)
             if kkey not in self.aq.key_queues:
-                adm, delay = self.keyed._try_admit(kkey)
+                res = self._try_admit_keyed(kkey, idx)
+                if res is None:
+                    return True, earliest_delay
+                adm, delay = res
                 if adm:
                     self._run_item(idx, item, kkey)
                     return True, earliest_delay

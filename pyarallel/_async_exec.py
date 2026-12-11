@@ -20,6 +20,7 @@ from typing import Any
 
 from ._run import (
     StopOn,
+    _abort_limiter_backend,
     _matches_stop_on,
     _RunStop,
     _stop_outcome_error,
@@ -214,6 +215,48 @@ def _validate_async_clock(
             )
 
 
+async def _wait_retry_limiter_async(
+    retry_limiter: Limiter,
+    *,
+    deadline: float | None,
+    eff_clock: Clock,
+    stop_event: asyncio.Event | None,
+) -> bool:
+    """Acquire a retry token; returns False if stopped before grant."""
+    if deadline is not None and eff_clock is not _SYSTEM_CLOCK:
+        if not await retry_limiter._wait_async_deadline(deadline):
+            raise _VirtualTimeout
+        return True
+    if stop_event is not None and eff_clock is _SYSTEM_CLOCK:
+        return await _await_or_stop(retry_limiter.wait_async(), stop_event)
+    await retry_limiter.wait_async()
+    return True
+
+
+async def _pause_async_limiters(
+    server_wait: float,
+    limiter: Limiter | None,
+    keyed_limiter: KeyedLimiter | None,
+    keyed_key: KeyType | None,
+    halt: _RunStop | None,
+) -> Exception | None:
+    """Pause the active limiter(s); return backend error if a backend failed."""
+    try:
+        if keyed_limiter is not None and keyed_key is not None:
+            await keyed_limiter._pause_async(keyed_key, server_wait)
+        elif limiter is not None:
+            await limiter._pause_async(server_wait)
+    except Exception as backend_exc:
+        has_backend = (
+            keyed_limiter is not None and keyed_limiter._backend is not None
+        ) or (limiter is not None and limiter._backend is not None)
+        if not has_backend:
+            raise
+        _abort_limiter_backend(halt, backend_exc)
+        return backend_exc
+    return None
+
+
 async def _async_execute_outcome(
     fn: Callable[..., Any],
     item: Any,
@@ -278,21 +321,21 @@ async def _async_execute_outcome(
                     stopped=True,
                 )
             if retry_limiter is not None:
-                if deadline is not None and eff_clock is not _SYSTEM_CLOCK:
-                    if not await retry_limiter._wait_async_deadline(deadline):
-                        raise _VirtualTimeout
-                elif stop_event is not None and eff_clock is _SYSTEM_CLOCK:
-                    if not await _await_or_stop(retry_limiter.wait_async(), stop_event):
-                        return _Outcome(
-                            None,
-                            _stop_outcome_error(halt, "stopped while waiting to retry"),
-                            made,
-                            now_fn() - start,
-                            stopped=True,
-                        )
-                else:
-                    await retry_limiter.wait_async()
-                if stop is not None and stop.stopped:
+                try:
+                    granted = await _wait_retry_limiter_async(
+                        retry_limiter,
+                        deadline=deadline,
+                        eff_clock=eff_clock,
+                        stop_event=stop_event,
+                    )
+                except Exception as exc:
+                    if retry_limiter._backend is None or isinstance(
+                        exc, _VirtualTimeout
+                    ):
+                        raise
+                    _abort_limiter_backend(halt, exc)
+                    return _Outcome(None, exc, made, now_fn() - start, fatal=True)
+                if not granted or (stop is not None and stop.stopped):
                     return _Outcome(
                         None,
                         _stop_outcome_error(halt, "stopped while waiting to retry"),
@@ -323,6 +366,11 @@ async def _async_execute_outcome(
             )
         except Exception as exc:
             last_exc = exc
+            run_ctx = _CURRENT_RUN.get()
+            if run_ctx is not None and run_ctx._backend_error is exc:
+                _abort_limiter_backend(halt, exc)
+                last_fatal = True
+                break
             try:
                 is_fatal = _matches_stop_on(stop_on, exc)
             except Exception as pred_exc:
@@ -347,10 +395,13 @@ async def _async_execute_outcome(
             ):
                 retry_limiter._on_throttle(sent_at)
             if server_wait is not None and server_wait > 0:
-                if keyed_limiter is not None and keyed_key is not None:
-                    await keyed_limiter._pause_async(keyed_key, server_wait)
-                elif limiter is not None:
-                    await limiter._pause_async(server_wait)
+                backend_err = await _pause_async_limiters(
+                    server_wait, limiter, keyed_limiter, keyed_key, halt
+                )
+                if backend_err is not None:
+                    last_exc = backend_err
+                    last_fatal = True
+                    break
             if retry._exceeds_max_server_wait(server_wait):
                 break  # max_server_wait bounds blocking, never early send
             if attempt < attempts - 1:
