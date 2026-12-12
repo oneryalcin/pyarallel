@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.15.0 — 2026-12-12 — flexible quotas, breaker deferral, keyed wait & backend resilience
+
+- New: arbitrary `RateLimit` periods (#100) — `per=` now accepts any positive
+  finite number of seconds (`float` / `int`) or `datetime.timedelta` in addition
+  to `"second"`, `"minute"`, and `"hour"` (e.g. `RateLimit(600, 300)` or
+  `RateLimit(600, timedelta(minutes=5))`), with a new `period_seconds` property
+  and overflow/subnormal guards.
+- New: `RunContext.attempt` and `RunContext.attempts_left` (#101) — read-only
+  per-invocation properties on `current_run()` exposing the 1-based attempt
+  number (cumulative across `Defer`) and remaining retries, scoped to the owning
+  `RunContext` so nested runs never leak state.
+- New: `RunContext.wait_for(key, timeout=None)` and
+  `RunContext.wait_for_async(key, timeout=None)` (#105) — acquire an extra
+  pacing token for a specific key under `KeyedLimiter` while respecting the
+  enclosing run's stop token, with active-waiter pinning against LRU eviction.
+- New: `KeyedBreaker(on_open="skip" | "defer")` and `KeyedBreaker.state(key)`
+  (#103) — `on_open="defer"` (requires finite `cooldown=`) parks open-key items
+  until cooldown elapses and holds siblings behind an in-flight half-open probe
+  without burning `max_deferrals`; `state(key)` returns `"closed"`, `"open"`, or
+  `"half_open"`, and `is_open(key)` clarifies its `"open"`-only contract.
+- Fix: `LimiterBackend` failures now abort the run cleanly (`RunStatus.ABORTED`,
+  `result.stop_error` set, partial results preserved) across admission, retry,
+  pause, and `RunContext.wait()` / `wait_for()`, and reject malformed (`NaN` /
+  negative) backend delays (#104).
+- Testing & Docs: strengthened Hypothesis policy-interaction invariants (#85 —
+  exact window & peak concurrency bounds, per-key lookahead cap, breaker probe
+  cleanup on abort, partial-failure checkpoint replay multiplicity, and
+  sync/sequential/async parity) and clarified `FakeClock` boundaries,
+  admission-time pacing, and `Retry-After: 0` behavior (#93).
+
 ## 0.14.0 — 2026-12-11 — protocol-first extensibility & modular drivers
 
 - New: `CheckpointBackend` protocol (`open`, `get`, `put`, `close`) exported
