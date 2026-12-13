@@ -1981,7 +1981,7 @@
 <span class="n">result</span> <span class="o">=</span> <span class="n">parallel_map</span><span class="p">(</span><span class="n">call_service</span><span class="p">,</span> <span class="n">items</span><span class="p">,</span> <span class="n">retry</span><span class="o">=</span><span class="n">retry</span><span class="p">)</span>
 </code></pre></div>
 <ul>
-<li><strong>Coordinated backoff:</strong> whenever <code>wait_from(exc)</code> returns a positive wait (or <code>Retry.for_http()</code> parses <code>Retry-After</code>), pyarallel pauses the shared <code>Limiter</code> (or that key in <code>KeyedLimiter</code>) so other workers don't keep triggering <code>429</code>s.</li>
+<li><strong>Coordinated backoff:</strong> whenever <code>wait_from(exc)</code> returns a positive wait (or <code>Retry.for_http()</code> parses <code>Retry-After</code>), pyarallel pauses the shared <code>Limiter</code> (or that key in <code>KeyedLimiter</code>) so other workers don't keep triggering <code>429</code>s. <code>Retry-After: 0</code> retries immediately per RFC 9110 (supply a custom <code>wait_from=</code> if your upstream needs a minimum floor).</li>
 <li><strong>Receipt metadata:</strong> <code>ItemResult.attempts</code> records how many attempts each item actually took (<code>0</code> for checkpoint hits or skipped items).</li>
 </ul>
 <h2 id="per-target-circuit-breaker-keyedbreaker">Per-Target Circuit Breaker (<code>KeyedBreaker</code>)<a class="headerlink" href="#per-target-circuit-breaker-keyedbreaker" title="Permanent link">&para;</a></h2>
@@ -2004,9 +2004,9 @@
 </code></pre></div>
 <p>How <code>KeyedBreaker</code> behaves:
 - <strong>Bypasses <code>Retry</code>:</strong> exceptions matching <code>trip_on</code> fail immediately and record a refusal for that key.
-- <strong>Does not trip <code>max_errors</code>:</strong> items skipped because their key's circuit is open are marked with <code>Skipped(reason, key=...)</code> and do <strong>not</strong> count toward <code>max_errors</code>.
+- <strong>Skip or defer on open (<code>on_open=</code>):</strong> by default (<code>on_open="skip"</code>), items hitting an open circuit are marked with <code>Skipped(reason, key=...)</code> and do <strong>not</strong> count toward <code>max_errors</code>. Pass <code>on_open="defer"</code> (requires a finite <code>cooldown=</code>) to park open-key items in the deferred heap until cooldown elapses instead of skipping them — if the target recovers on the half-open probe, parked items run automatically; if the run times out or stops first, they surface in <code>result.deferred()</code>.
 - <strong>Half-open probing:</strong> after <code>cooldown</code> seconds, one item for that key is admitted as a probe. If it succeeds, the circuit closes; if it fails with <code>trip_on</code>, the circuit re-opens.
-- <strong>Inspect &amp; reset:</strong> <code>breaker.is_open(key)</code> checks state; <code>breaker.reset(key)</code> resets one key (or <code>breaker.reset()</code> resets all keys).
+- <strong>Inspect &amp; reset:</strong> <code>breaker.state(key)</code> returns <code>"closed"</code>, <code>"open"</code>, or <code>"half_open"</code>; <code>breaker.is_open(key)</code> returns <code>True</code> only while <code>state(key) == "open"</code>; <code>breaker.reset(key)</code> resets one key (or <code>breaker.reset()</code> resets all keys).
 - <strong>Supported engines:</strong> collected sync (<code>executor="thread"</code>, <code>sequential=True</code>) and async maps/starmaps (<code>parallel_iter</code> / <code>async_parallel_iter</code> do not accept <code>breaker=</code>).</p>
 <h2 id="deferring-items-without-failing-defer">Deferring Items Without Failing (<code>Defer</code>)<a class="headerlink" href="#deferring-items-without-failing-defer" title="Permanent link">&para;</a></h2>
 <p>Sometimes a task discovers mid-flight that an item shouldn't run <em>right now</em> — for example, a downstream resource is locked until a timestamp or a per-tenant budget opens in 5 seconds — and you don't want to hold a worker thread or burn a retry attempt.</p>

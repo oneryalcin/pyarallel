@@ -10,18 +10,19 @@ ______________________________________________________________________
 @dataclass(frozen=True)
 class RateLimit:
     count: float
-    per: Literal["second", "minute", "hour"] = "second"
+    per: Literal["second", "minute", "hour"] | float | timedelta = "second"
     burst: int = 1
 ```
 
 Immutable rate specification (no runtime state).
 
-| Member        | Type                             | Description                                 |
-| ------------- | -------------------------------- | ------------------------------------------- |
-| `count`       | `float`                          | Requests allowed per `per` interval (`> 0`) |
-| `per`         | `"second" \| "minute" \| "hour"` | Time unit                                   |
-| `burst`       | `int`                            | Maximum token bucket capacity (`>= 1`)      |
-| `.per_second` | `float` (property)               | Normalized rate in requests/second          |
+| Member            | Type                                                   | Description                                          |
+| ----------------- | ------------------------------------------------------ | ---------------------------------------------------- |
+| `count`           | `float`                                                | Requests allowed per `per` interval (`> 0`)          |
+| `per`             | `"second" \| "minute" \| "hour" \| float \| timedelta` | Time unit, positive seconds, or positive `timedelta` |
+| `burst`           | `int`                                                  | Maximum token bucket capacity (`>= 1`)               |
+| `.period_seconds` | `float` (property)                                     | Window duration in seconds                           |
+| `.per_second`     | `float` (property)                                     | Normalized rate in requests/second                   |
 
 ______________________________________________________________________
 
@@ -140,6 +141,7 @@ class KeyedBreaker:
         threshold: int = 2,
         within: float = 600.0,
         cooldown: float | None = 3600.0,
+        on_open: Literal["skip", "defer"] = "skip",
         max_keys: int = 10_000,
         clock: Clock | None = None,
     ) -> None: ...
@@ -147,14 +149,16 @@ class KeyedBreaker:
 
 Per-target refusal circuit breaker for `parallel_map`, `parallel_starmap`, `async_parallel_map`, `async_parallel_starmap`, and decorators (`executor="thread"` or `sequential=True` for sync).
 
-| Member             | Signature / Type                       | Description                                                                     |
-| ------------------ | -------------------------------------- | ------------------------------------------------------------------------------- |
-| `key`              | `Callable[[Any], str \| int \| bytes]` | Extract the target key from each item                                           |
-| `trip_on`          | `Callable[[Exception], bool]`          | Predicate matching refusal errors (bypasses `Retry`)                            |
-| `threshold`        | `int = 2`                              | Refusals required within `within` seconds to trip the key                       |
-| `within`           | `float = 600.0`                        | Sliding window in seconds for counting refusals                                 |
-| `cooldown`         | `float \| None = 3600.0`               | Seconds before admitting 1 half-open probe (`None` stays open until `.reset()`) |
-| `max_keys`         | `int = 10_000`                         | LRU cap on tracked keys                                                         |
-| `clock`            | `Clock \| None`                        | Optional virtual clock (`FakeClock`)                                            |
-| `.is_open(key)`    | `(KeyType) -> bool`                    | `True` if `key`'s circuit is currently open                                     |
-| `.reset(key=None)` | `(KeyType \| None = None) -> None`     | Close circuit for `key` (or all keys when `key is None`)                        |
+| Member             | Signature / Type                                 | Description                                                                                                                                    |
+| ------------------ | ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `key`              | `Callable[[Any], str \| int \| bytes]`           | Extract the target key from each item                                                                                                          |
+| `trip_on`          | `Callable[[Exception], bool]`                    | Predicate matching refusal errors (bypasses `Retry`)                                                                                           |
+| `threshold`        | `int = 2`                                        | Refusals required within `within` seconds to trip the key                                                                                      |
+| `within`           | `float = 600.0`                                  | Sliding window in seconds for counting refusals                                                                                                |
+| `cooldown`         | `float \| None = 3600.0`                         | Seconds before admitting 1 half-open probe (`None` stays open until `.reset()`)                                                                |
+| `on_open`          | `"skip" \| "defer" = "skip"`                     | `"skip"` marks open-key items `Skipped`; `"defer"` parks them in the deferred heap until cooldown/probe resolves (requires finite `cooldown=`) |
+| `max_keys`         | `int = 10_000`                                   | LRU cap on tracked keys                                                                                                                        |
+| `clock`            | `Clock \| None`                                  | Optional virtual clock (`FakeClock`)                                                                                                           |
+| `.state(key)`      | `(KeyType) -> "closed" \| "open" \| "half_open"` | Exact circuit state for `key`                                                                                                                  |
+| `.is_open(key)`    | `(KeyType) -> bool`                              | `True` only while `state(key) == "open"` (cooldown has not elapsed)                                                                            |
+| `.reset(key=None)` | `(KeyType \| None = None) -> None`               | Close circuit for `key` (or all keys when `key is None`)                                                                                       |

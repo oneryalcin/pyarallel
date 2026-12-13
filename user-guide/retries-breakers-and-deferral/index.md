@@ -50,7 +50,7 @@ retry = Retry(
 result = parallel_map(call_service, items, retry=retry)
 ```
 
-- **Coordinated backoff:** whenever `wait_from(exc)` returns a positive wait (or `Retry.for_http()` parses `Retry-After`), pyarallel pauses the shared `Limiter` (or that key in `KeyedLimiter`) so other workers don't keep triggering `429`s.
+- **Coordinated backoff:** whenever `wait_from(exc)` returns a positive wait (or `Retry.for_http()` parses `Retry-After`), pyarallel pauses the shared `Limiter` (or that key in `KeyedLimiter`) so other workers don't keep triggering `429`s. `Retry-After: 0` retries immediately per RFC 9110 (supply a custom `wait_from=` if your upstream needs a minimum floor).
 - **Receipt metadata:** `ItemResult.attempts` records how many attempts each item actually took (`0` for checkpoint hits or skipped items).
 
 ## Per-Target Circuit Breaker (`KeyedBreaker`)
@@ -78,9 +78,9 @@ skipped = [r for r in result.item_results() if isinstance(r.error, Skipped)]
 How `KeyedBreaker` behaves:
 
 - **Bypasses `Retry`:** exceptions matching `trip_on` fail immediately and record a refusal for that key.
-- **Does not trip `max_errors`:** items skipped because their key's circuit is open are marked with `Skipped(reason, key=...)` and do **not** count toward `max_errors`.
+- **Skip or defer on open (`on_open=`):** by default (`on_open="skip"`), items hitting an open circuit are marked with `Skipped(reason, key=...)` and do **not** count toward `max_errors`. Pass `on_open="defer"` (requires a finite `cooldown=`) to park open-key items in the deferred heap until cooldown elapses instead of skipping them — if the target recovers on the half-open probe, parked items run automatically; if the run times out or stops first, they surface in `result.deferred()`.
 - **Half-open probing:** after `cooldown` seconds, one item for that key is admitted as a probe. If it succeeds, the circuit closes; if it fails with `trip_on`, the circuit re-opens.
-- **Inspect & reset:** `breaker.is_open(key)` checks state; `breaker.reset(key)` resets one key (or `breaker.reset()` resets all keys).
+- **Inspect & reset:** `breaker.state(key)` returns `"closed"`, `"open"`, or `"half_open"`; `breaker.is_open(key)` returns `True` only while `state(key) == "open"`; `breaker.reset(key)` resets one key (or `breaker.reset()` resets all keys).
 - **Supported engines:** collected sync (`executor="thread"`, `sequential=True`) and async maps/starmaps (`parallel_iter` / `async_parallel_iter` do not accept `breaker=`).
 
 ## Deferring Items Without Failing (`Defer`)

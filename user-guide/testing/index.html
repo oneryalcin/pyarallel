@@ -2141,6 +2141,14 @@ without blocking, so a 7-second <code>Retry-After</code> pause or a 60-second ra
 window finishes in milliseconds. Virtual sleeps are additive across concurrent
 workers: elapsed time is exact under <code>sequential=True</code> or <code>concurrency=1</code>, and
 lower-bounded (<code>&gt;=</code>) under higher concurrency.</p>
+<div class="admonition note">
+<p class="admonition-title">Boundaries of <code>FakeClock</code></p>
+<ul>
+<li><strong>Cross-process backends (<code>backend=</code>):</strong> <code>clock=</code> and <code>adaptive=True</code> are rejected when <code>backend=</code> is set (cross-process stores such as <code>SqliteLimiterBackend</code> coordinate on real wall-clock time across processes). Use an in-memory <code>Limiter(..., clock=FakeClock())</code> for virtual-time unit tests.</li>
+<li><strong>Wall-clock holes:</strong> <code>drain=</code> always measures real wall-clock time (it is an OS thread/task shutdown grace period), and HTTP-date <code>Retry-After</code> headers (RFC 9110 timestamps) are computed against <code>datetime.now(UTC)</code> — use integer-seconds <code>Retry-After: 7</code> headers in virtual-time tests.</li>
+<li><strong>Don't spy on <code>Limiter.wait()</code>:</strong> internal admission uses interruptible wait hooks so cancellation wakes promptly; assert pacing using <code>FakeClock.now()</code> timestamps or fake-server counters rather than subclassing <code>Limiter.wait()</code>.</li>
+</ul>
+</div>
 <h2 id="checkpoint-tests-count-the-calls">Checkpoint tests: count the calls<a class="headerlink" href="#checkpoint-tests-count-the-calls" title="Permanent link">&para;</a></h2>
 <p>The checkpoint contract is "a rerun skips every committed checkpoint row."
 Assert exactly that, with a call counter and <code>tmp_path</code>:</p>

@@ -1943,7 +1943,7 @@
 <div class="highlight"><pre><span></span><code><span class="nd">@dataclass</span><span class="p">(</span><span class="n">frozen</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 <span class="k">class</span><span class="w"> </span><span class="nc">RateLimit</span><span class="p">:</span>
     <span class="n">count</span><span class="p">:</span> <span class="nb">float</span>
-    <span class="n">per</span><span class="p">:</span> <span class="n">Literal</span><span class="p">[</span><span class="s2">&quot;second&quot;</span><span class="p">,</span> <span class="s2">&quot;minute&quot;</span><span class="p">,</span> <span class="s2">&quot;hour&quot;</span><span class="p">]</span> <span class="o">=</span> <span class="s2">&quot;second&quot;</span>
+    <span class="n">per</span><span class="p">:</span> <span class="n">Literal</span><span class="p">[</span><span class="s2">&quot;second&quot;</span><span class="p">,</span> <span class="s2">&quot;minute&quot;</span><span class="p">,</span> <span class="s2">&quot;hour&quot;</span><span class="p">]</span> <span class="o">|</span> <span class="nb">float</span> <span class="o">|</span> <span class="n">timedelta</span> <span class="o">=</span> <span class="s2">&quot;second&quot;</span>
     <span class="n">burst</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">1</span>
 </code></pre></div>
 <p>Immutable rate specification (no runtime state).</p>
@@ -1963,13 +1963,18 @@
 </tr>
 <tr>
 <td><code>per</code></td>
-<td><code>"second" \| "minute" \| "hour"</code></td>
-<td>Time unit</td>
+<td><code>"second" \| "minute" \| "hour" \| float \| timedelta</code></td>
+<td>Time unit, positive seconds, or positive <code>timedelta</code></td>
 </tr>
 <tr>
 <td><code>burst</code></td>
 <td><code>int</code></td>
 <td>Maximum token bucket capacity (<code>&gt;= 1</code>)</td>
+</tr>
+<tr>
+<td><code>.period_seconds</code></td>
+<td><code>float</code> (property)</td>
+<td>Window duration in seconds</td>
 </tr>
 <tr>
 <td><code>.per_second</code></td>
@@ -2159,6 +2164,7 @@
         <span class="n">threshold</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">2</span><span class="p">,</span>
         <span class="n">within</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">600.0</span><span class="p">,</span>
         <span class="n">cooldown</span><span class="p">:</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="mf">3600.0</span><span class="p">,</span>
+        <span class="n">on_open</span><span class="p">:</span> <span class="n">Literal</span><span class="p">[</span><span class="s2">&quot;skip&quot;</span><span class="p">,</span> <span class="s2">&quot;defer&quot;</span><span class="p">]</span> <span class="o">=</span> <span class="s2">&quot;skip&quot;</span><span class="p">,</span>
         <span class="n">max_keys</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">10_000</span><span class="p">,</span>
         <span class="n">clock</span><span class="p">:</span> <span class="n">Clock</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span> <span class="o">...</span>
@@ -2199,6 +2205,11 @@
 <td>Seconds before admitting 1 half-open probe (<code>None</code> stays open until <code>.reset()</code>)</td>
 </tr>
 <tr>
+<td><code>on_open</code></td>
+<td><code>"skip" \| "defer" = "skip"</code></td>
+<td><code>"skip"</code> marks open-key items <code>Skipped</code>; <code>"defer"</code> parks them in the deferred heap until cooldown/probe resolves (requires finite <code>cooldown=</code>)</td>
+</tr>
+<tr>
 <td><code>max_keys</code></td>
 <td><code>int = 10_000</code></td>
 <td>LRU cap on tracked keys</td>
@@ -2209,9 +2220,14 @@
 <td>Optional virtual clock (<code>FakeClock</code>)</td>
 </tr>
 <tr>
+<td><code>.state(key)</code></td>
+<td><code>(KeyType) -&gt; "closed" \| "open" \| "half_open"</code></td>
+<td>Exact circuit state for <code>key</code></td>
+</tr>
+<tr>
 <td><code>.is_open(key)</code></td>
 <td><code>(KeyType) -&gt; bool</code></td>
-<td><code>True</code> if <code>key</code>'s circuit is currently open</td>
+<td><code>True</code> only while <code>state(key) == "open"</code> (cooldown has not elapsed)</td>
 </tr>
 <tr>
 <td><code>.reset(key=None)</code></td>
