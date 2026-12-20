@@ -59,9 +59,14 @@ ParallelResult (class)(entries: 'list[Any]', *, status: 'RunStatus' = <RunStatus
   ParallelResult.successes(self) -> 'list[tuple[int, R]]'
   ParallelResult.timed_out (property)
   ParallelResult.values(self) -> 'list[R]'
+PostgresBusy (exception, bases: BlockingIOError)
 PostgresLimiterBackend (class)(connect: 'Callable[[], contextlib.AbstractContextManager[Any]]', *, schema: 'str') -> 'None'
   PostgresLimiterBackend.acquire(self, key: 'str', rate: 'RateLimit') -> 'float'
+  PostgresLimiterBackend.fenced(self, key: 'str', token: 'int') -> 'Iterator[Any]'
+  PostgresLimiterBackend.hold(self, key: 'str', rate: 'RateLimit | None' = None, *, cooldown: 'float' = 0.0) -> 'Iterator[int]'
   PostgresLimiterBackend.pause(self, key: 'str', seconds: 'float') -> 'None'
+  PostgresLimiterBackend.pause_until(self, key: 'str', epoch_seconds: 'float') -> 'None'
+  PostgresLimiterBackend.remaining_pause(self, key: 'str', token: 'int') -> 'float'
 RateLimit (class)(count: 'float', per: "Literal['second', 'minute', 'hour'] | float | timedelta" = 'second', burst: 'int' = 1) -> None
   RateLimit.burst (attribute)
   RateLimit.count (attribute)
@@ -97,6 +102,7 @@ SqliteLimiterBackend (class)(path: 'str | Path', *, busy_timeout: 'float' = 10.0
   SqliteLimiterBackend.acquire(self, key: 'str', rate: 'RateLimit') -> 'float'
   SqliteLimiterBackend.close(self) -> 'None'
   SqliteLimiterBackend.pause(self, key: 'str', seconds: 'float') -> 'None'
+StaleFence (exception, bases: RuntimeError)
 Starved (exception, bases: RuntimeError)
 StopToken (class)() -> 'None'
   StopToken.stop(self) -> 'None'

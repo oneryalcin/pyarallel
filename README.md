@@ -45,8 +45,10 @@ if limiter.wait(timeout=5):
     print("Slot granted")
 ```
 
-This coordinates admission only. It does not route traffic, share in-flight
-counts, clean up keys or create tables.
+For one active job at a time across machines, use
+[`backend.hold` and fenced writes](docs/user-guide/rate-limiting-and-concurrency.md#exclusive-jobs-and-end-to-start-spacing).
+Set `cooldown` for an additional delay after each operation. Keep network
+pacing in the transport. The caller provisions and maintains the quota table.
 
 ## Start Simple, Add Policies When the API Pushes Back
 
