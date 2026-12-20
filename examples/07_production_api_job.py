@@ -93,7 +93,8 @@ _STOP_SIGNUM: list[int] = []  # which signal asked us to stop
 
 
 def _request_stop(signum: int, frame: object) -> None:
-    print(f"\n  signal {signum} received — draining; completed items are committed…")
+    # Keep signal handlers re-entrant: avoid print()/I/O on sys.stdout while
+    # the main thread may already be writing progress lines (#114).
     _STOP_SIGNUM.append(signum)
     STOP.stop()
 
@@ -144,6 +145,8 @@ def report(result: ParallelResult[dict[str, str]]) -> int:
     """Process the outcome; return the process exit code."""
     if result.status is RunStatus.CANCELLED:
         saved = result.ok_values()
+        if _STOP_SIGNUM:
+            print(f"\n  signal {_STOP_SIGNUM[0]} received — draining finished;")
         print(f"  cancelled — {len(saved)} completed items are in the checkpoint;")
         print("  rerun the same command to resume where this left off.")
         # 128 + signal (143 for SIGTERM, 130 for SIGINT): orchestrators

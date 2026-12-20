@@ -7,6 +7,7 @@ killing the process — losing in-flight work and (without checkpoint)
 everything else, with no structured way to tell "stopped" from "done".
 """
 
+import sys
 import threading
 import time
 
@@ -428,3 +429,51 @@ class TestInterruptibleWaitFoundations:
         assert on_progress == []
         assert all(isinstance(e, Cancelled) for _, e in result.failures())
         assert result.item_results()[0].attempts in ((1,) if sequential else (0, 1))
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signal delivery to self")
+    def test_signal_handler_stop_does_not_self_deadlock_on_completions(self) -> None:
+        """Regression (#114): StopToken.stop() inside a signal handler never hangs.
+
+        Runs in a bounded subprocess so a re-introduced signal deadlock fails
+        fast instead of hanging pytest, exercising both the completion-queue
+        wake path and StopToken._wait() under rate-limited pacing.
+        """
+        import subprocess
+
+        script = (
+            "import os, signal, threading, time\n"
+            "from pyarallel import RateLimit, RunStatus, StopToken, parallel_map\n"
+            "for mode in ('completions', 'pacing_wait'):\n"
+            "    for _ in range(8):\n"
+            "        token = StopToken()\n"
+            "        signal.signal(signal.SIGUSR1, lambda *_, tok=token: tok.stop())\n"
+            "        started = threading.Event()\n"
+            "        def send_sig(ev=started):\n"
+            "            ev.wait(timeout=2.0)\n"
+            "            os.kill(os.getpid(), signal.SIGUSR1)\n"
+            "        t = threading.Thread(target=send_sig, daemon=True)\n"
+            "        t.start()\n"
+            "        def work(x, ev=started):\n"
+            "            if x == 0:\n"
+            "                ev.set()\n"
+            "            time.sleep(0.01)\n"
+            "            return x\n"
+            "        rl = (\n"
+            "            RateLimit(2, 'second', burst=1)\n"
+            "            if mode == 'pacing_wait'\n"
+            "            else None\n"
+            "        )\n"
+            "        res = parallel_map(\n"
+            "            work, range(500), workers=4, window_size=8,\n"
+            "            rate_limit=rl, stop=token, timeout=5.0,\n"
+            "        )\n"
+            "        t.join(timeout=2.0)\n"
+            "        assert res.status is RunStatus.CANCELLED, (mode, res.status)\n"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", script],
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
