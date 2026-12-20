@@ -330,10 +330,9 @@ def _interrupt_context(
         nonlocal triggered, restored
         if not triggered:
             triggered = True
-            # Set the Event directly without acquiring _lock: re-entrancy safe
-            # if SIGINT lands mid-callback. _SyncCollectedRun uses sigint_stop=True
-            # to keep a 0.1s wait slice so this direct _event.set() is observed.
-            effective._event.set()
+            # StopToken.stop() is signal-handler safe: it flips _stopped and
+            # flushes waiters/callbacks without blocking on any lock.
+            effective.stop()
             return
         if not restored:
             restored = True

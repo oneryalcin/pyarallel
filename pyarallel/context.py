@@ -18,6 +18,7 @@ import asyncio
 import contextlib
 import contextvars
 import math
+import queue
 import threading
 
 from .limiter import KeyedLimiter, KeyType, Limiter, _validate_limiter_key
@@ -139,13 +140,14 @@ class RunContext:
             return True
         if self._caller_stop is None or self._caller_stop is self._token:
             return self._token._wait(timeout) or self.stopped
-        ev = threading.Event()
-        u1 = self._token._register(ev.set)
-        u2 = self._caller_stop._register(ev.set)
+        waiter: queue.SimpleQueue[None] = queue.SimpleQueue()
+        u1 = self._token._register(lambda: waiter.put(None))
+        u2 = self._caller_stop._register(lambda: waiter.put(None))
         try:
             if self.stopped:
                 return True
-            ev.wait(timeout)
+            with contextlib.suppress(queue.Empty):
+                waiter.get(timeout=timeout)
             return self.stopped
         finally:
             u1()

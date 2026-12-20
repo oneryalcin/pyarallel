@@ -462,7 +462,7 @@ class Limiter:
     ) -> bool:
         """Block until a token is granted, waking immediately on *stop_wait*.
 
-        If *stop_wait* is provided (e.g. ``stop._event.wait``), sleeps wait on
+        If *stop_wait* is provided (e.g. ``stop._wait``), sleeps wait on
         that event rather than ``time.sleep`` so cancellation wakes up
         immediately with zero polling and zero token consumption.
         """
