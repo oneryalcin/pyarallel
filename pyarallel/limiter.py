@@ -13,12 +13,13 @@ import asyncio
 import contextlib
 import math
 import os
+import re
 import sqlite3
 import stat
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
@@ -53,6 +54,87 @@ class LimiterBackend(Protocol):
     def pause(self, key: str, seconds: float) -> None:
         """Hold all slots for *key* for *seconds* (server-mandated backoff)."""
         ...
+
+
+class PostgresLimiterBackend:
+    """Share rate budgets and pauses across hosts through PostgreSQL.
+
+    Supply a factory for an idle Psycopg 3 connection context (including
+    a pool's connection method). Provision the schema's pyarallel_quota
+    table before use. Each operation commits before returning a grant.
+    """
+
+    def __init__(
+        self,
+        connect: Callable[[], contextlib.AbstractContextManager[Any]],
+        *,
+        schema: str,
+    ) -> None:
+        if not re.fullmatch("[a-z_][a-z0-9_]{0,62}", schema):
+            raise ValueError("schema must be a lowercase ASCII PostgreSQL identifier")
+        self._table = f'"{schema}".pyarallel_quota'
+        self._connect = connect
+
+    @contextlib.contextmanager
+    def _locked(self, key: str) -> Iterator[tuple[Any, float, float, float]]:
+        with self._connect() as db:
+            if db.info.transaction_status != 0:  # Psycopg TransactionStatus.IDLE
+                raise RuntimeError("expected an idle PostgreSQL connection")
+            with db.transaction():
+                db.execute(
+                    f"INSERT INTO {self._table} (key, next_allowed, not_before) "
+                    "VALUES (%s, 0, 0) ON CONFLICT (key) DO NOTHING",
+                    (key,),
+                )
+                next_allowed, not_before = db.execute(
+                    f"SELECT next_allowed, not_before FROM {self._table} "
+                    "WHERE key = %s FOR UPDATE",
+                    (key,),
+                ).fetchone()
+                # Read time after contention, not at transaction start.
+                (now,) = db.execute(
+                    "SELECT extract(epoch FROM clock_timestamp())::float8"
+                ).fetchone()
+                yield db, now, next_allowed, not_before
+
+    def acquire(self, key: str, rate: RateLimit) -> float:
+        """Grant one slot or return a retry delay without reserving capacity."""
+        interval = 1.0 / rate.per_second
+        allowance = (rate.burst - 1) * interval
+        with self._locked(key) as (db, now, next_allowed, not_before):
+            if not_before:
+                # At the end of a pause release one slot, never a full burst.
+                next_allowed = max(next_allowed, not_before + allowance)
+            wait = max(not_before, next_allowed - allowance) - now
+            if wait > 0:
+                return wait
+            new_next = max(now, next_allowed) + interval
+            if not math.isfinite(new_next) or new_next <= max(now, next_allowed):
+                raise ValueError("rate exceeds PostgreSQL clock precision")
+            result = db.execute(
+                f"UPDATE {self._table} SET next_allowed = %s, not_before = 0 "
+                "WHERE key = %s",
+                (new_next, key),
+            )
+            if result.rowcount != 1:
+                raise RuntimeError("quota update failed")
+            return 0.0
+
+    def pause(self, key: str, seconds: float) -> None:
+        """Extend the shared pause for this key without shortening prior waits."""
+        if not math.isfinite(seconds):
+            raise ValueError("pause seconds must be finite")
+        if seconds <= 0:
+            return
+        with self._locked(key) as (db, now, _, not_before):
+            deadline = now + seconds
+            if deadline > not_before:
+                result = db.execute(
+                    f"UPDATE {self._table} SET not_before = %s WHERE key = %s",
+                    (deadline, key),
+                )
+                if result.rowcount != 1:
+                    raise RuntimeError("quota update failed")
 
 
 class SqliteLimiterBackend:

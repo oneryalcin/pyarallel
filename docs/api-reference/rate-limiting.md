@@ -83,6 +83,14 @@ Zero-dependency SQLite GCRA backend (`BEGIN IMMEDIATE`, SQLite `unixepoch('subse
 
 ---
 
+## `PostgresLimiterBackend`
+
+`PostgresLimiterBackend(connect, *, schema)` implements `LimiterBackend`
+with one PostgreSQL transaction per attempt or positive pause.
+Pass an idle Psycopg 3 connection context factory and a lowercase ASCII
+schema identifier of up to 63 characters. The caller owns any pool.
+See [PostgreSQL setup](../user-guide/rate-limiting-and-concurrency.md#postgresql).
+
 ## `KeyedLimiter`
 
 <!-- docs-check: skip -->

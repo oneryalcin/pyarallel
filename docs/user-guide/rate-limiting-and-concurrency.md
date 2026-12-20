@@ -95,7 +95,36 @@ finally:
 
 - Uses single-row GCRA under SQLite `BEGIN IMMEDIATE` transactions with SQLite's own `unixepoch('subsec')` clock.
 - Database files are created with `0o600` permissions and fail closed on backend errors.
-- To coordinate across **machines** (e.g., Postgres or Redis), implement the 2-method `LimiterBackend` protocol (`acquire(key, rate) -> float` returning seconds to wait, and `pause(key, seconds) -> None`).
+- Other stores can implement the two-method `LimiterBackend` protocol.
+
+### PostgreSQL
+
+Install `pyarallel[postgres]` for Psycopg 3. Provision this table once in a
+dedicated schema on a single writable PostgreSQL primary.
+
+```sql
+CREATE SCHEMA quotas;
+CREATE TABLE quotas.pyarallel_quota (
+    key text PRIMARY KEY,
+    next_allowed double precision NOT NULL,
+    not_before double precision NOT NULL
+);
+```
+
+Use `PostgresLimiterBackend(connect, schema="quotas")` with `Limiter` or
+`KeyedLimiter`. Pass a zero-argument factory returning a new synchronous
+Psycopg connection context, such as `lambda: psycopg.connect(dsn)`, or a
+process-local pool's `pool.connection`. Each checkout must yield an idle
+connection with tuple rows. The role needs schema usage and SELECT, INSERT
+and UPDATE on the table. Configure connection, statement and lock timeouts
+on the driver or server. A running database call can outlast a limiter timeout.
+
+Use the same rate and burst per key everywhere. Each attempt locks one row
+and samples server time after acquiring the lock. Denials reserve nothing.
+Pauses never shorten an existing deadline and leave one slot at expiry.
+Database errors propagate. A lost commit acknowledgement can cost a slot.
+Keep keys bounded or remove inactive rows only after their deadlines and
+outstanding reservations expire. In-flight limits remain local.
 
 ## Per-Key Limiting Without Head-of-Line Blocking (`KeyedLimiter`)
 
