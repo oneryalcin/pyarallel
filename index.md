@@ -102,4 +102,4 @@ Honest guarantees & boundaries
 
 ## License
 
-MIT — see [LICENSE](https://github.com/oneryalcin/pyarallel/blob/main/LICENSE.md).
+[MIT + NO CLAUDE (MITNC-1.0)](https://github.com/oneryalcin/pyarallel/blob/main/LICENSE.md). The [original MIT notice](https://github.com/oneryalcin/pyarallel/blob/main/LICENSE-MIT.md) is retained for previously published MIT material.

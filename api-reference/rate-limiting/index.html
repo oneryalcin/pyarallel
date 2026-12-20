@@ -1347,6 +1347,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#postgreslimiterbackend" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        PostgresLimiterBackend
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#keyedlimiter" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1883,6 +1894,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#postgreslimiterbackend" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        PostgresLimiterBackend
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#keyedlimiter" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2069,6 +2091,52 @@
 </code></pre></div>
 <p>Zero-dependency SQLite GCRA backend (<code>BEGIN IMMEDIATE</code>, SQLite <code>unixepoch('subsec')</code> clock, <code>0o600</code> file permissions, fail-closed).</p>
 <hr />
+<h2 id="postgreslimiterbackend"><code>PostgresLimiterBackend</code><a class="headerlink" href="#postgreslimiterbackend" title="Permanent link">&para;</a></h2>
+<p><code>PostgresLimiterBackend(connect, *, schema)</code> implements <code>LimiterBackend</code>
+with one PostgreSQL transaction per attempt or positive pause.
+Pass an idle Psycopg 3 connection context factory and a lowercase ASCII
+schema identifier of up to 63 characters. The caller owns any pool.
+See <a href="../../user-guide/rate-limiting-and-concurrency/#postgresql">PostgreSQL setup and migration</a>.</p>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Contract</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>acquire(key, rate)</code></td>
+<td>Return 0 on admission or the remaining delay in seconds on denial.</td>
+</tr>
+<tr>
+<td><code>pause(key, seconds)</code></td>
+<td>Extend the shared pause relative to the database clock.</td>
+</tr>
+<tr>
+<td><code>pause_until(key, epoch_seconds)</code></td>
+<td>Extend the pause to an absolute Unix timestamp in seconds.</td>
+</tr>
+<tr>
+<td><code>hold(key, rate=None, *, cooldown=0.0)</code></td>
+<td>Context manager for one exclusive owner. Yields an increasing per-key integer token. The optional rate is charged once at entry. The cooldown starts at exit, including on exceptions.</td>
+</tr>
+<tr>
+<td><code>remaining_pause(key, token)</code></td>
+<td>Verify ownership and return nonnegative seconds of shared pause without consuming a second slot.</td>
+</tr>
+<tr>
+<td><code>fenced(key, token)</code></td>
+<td>Open a transaction on a separate connection for guarded writes. Keep all writes inside the context.</td>
+</tr>
+</tbody>
+</table>
+<p><code>PostgresBusy</code> extends <code>BlockingIOError</code>. Its <code>retry_after</code> is a positive
+delay in seconds for pacing or a pause, or <code>None</code> for contention.
+<code>StaleFence</code> extends <code>RuntimeError</code> and signals lost ownership.
+Use a dedicated session for each holder. A pool must also have space for
+an independent transaction. All contenders must use <code>hold</code> for a key to
+have exclusive ownership.</p>
 <h2 id="keyedlimiter"><code>KeyedLimiter</code><a class="headerlink" href="#keyedlimiter" title="Permanent link">&para;</a></h2>
 <!-- docs-check: skip -->
 <div class="highlight"><pre><span></span><code><span class="k">class</span><span class="w"> </span><span class="nc">KeyedLimiter</span><span class="p">:</span>

@@ -600,6 +600,62 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Sharing Quotas Across Processes (LimiterBackend)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#postgresql" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        PostgreSQL
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="PostgreSQL">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#example-on-two-machines" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Example on two machines
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#exclusive-jobs-and-end-to-start-spacing" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Exclusive jobs and end-to-start spacing
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#fencing-and-failure-boundaries" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Fencing and failure boundaries
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -1913,6 +1969,62 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Sharing Quotas Across Processes (LimiterBackend)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#postgresql" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        PostgreSQL
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="PostgreSQL">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#example-on-two-machines" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Example on two machines
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#exclusive-jobs-and-end-to-start-spacing" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Exclusive jobs and end-to-start spacing
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#fencing-and-failure-boundaries" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Fencing and failure boundaries
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -1988,6 +2100,11 @@
 <td>Multiple OS processes share one quota</td>
 <td><code>Limiter(..., backend=SqliteLimiterBackend("rate.db"), key="api")</code></td>
 <td>Single-row SQLite GCRA coordinates spacing and pauses across processes</td>
+</tr>
+<tr>
+<td>Across machines</td>
+<td><a href="#postgresql">PostgresLimiterBackend</a></td>
+<td>Shared rate budgets, pauses and optional exclusive job ownership</td>
 </tr>
 <tr>
 <td>Fan-out across many hosts/tenants/keys</td>
@@ -2069,8 +2186,121 @@
 <ul>
 <li>Uses single-row GCRA under SQLite <code>BEGIN IMMEDIATE</code> transactions with SQLite's own <code>unixepoch('subsec')</code> clock.</li>
 <li>Database files are created with <code>0o600</code> permissions and fail closed on backend errors.</li>
-<li>To coordinate across <strong>machines</strong> (e.g., Postgres or Redis), implement the 2-method <code>LimiterBackend</code> protocol (<code>acquire(key, rate) -&gt; float</code> returning seconds to wait, and <code>pause(key, seconds) -&gt; None</code>).</li>
+<li>Other stores can implement the two-method <code>LimiterBackend</code> protocol.</li>
 </ul>
+<h3 id="postgresql">PostgreSQL<a class="headerlink" href="#postgresql" title="Permanent link">&para;</a></h3>
+<p>Install <code>pyarallel[postgres]</code> for Psycopg 3. Provision a dedicated schema once
+on a single writable PostgreSQL primary. Every participating machine uses
+the same database, schema, logical key, rate and burst.</p>
+<div class="highlight"><pre><span></span><code><span class="k">CREATE</span><span class="w"> </span><span class="k">SCHEMA</span><span class="w"> </span><span class="n">quotas</span><span class="p">;</span>
+<span class="k">CREATE</span><span class="w"> </span><span class="k">TABLE</span><span class="w"> </span><span class="n">quotas</span><span class="p">.</span><span class="n">pyarallel_quota</span><span class="w"> </span><span class="p">(</span>
+<span class="w">    </span><span class="k">key</span><span class="w"> </span><span class="nb">text</span><span class="w"> </span><span class="k">PRIMARY</span><span class="w"> </span><span class="k">KEY</span><span class="p">,</span>
+<span class="w">    </span><span class="n">next_allowed</span><span class="w"> </span><span class="n">double</span><span class="w"> </span><span class="k">precision</span><span class="w"> </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="p">,</span>
+<span class="w">    </span><span class="n">not_before</span><span class="w"> </span><span class="n">double</span><span class="w"> </span><span class="k">precision</span><span class="w"> </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="p">,</span>
+<span class="w">    </span><span class="n">fence</span><span class="w"> </span><span class="nb">bigint</span><span class="w"> </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="w"> </span><span class="k">DEFAULT</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span>
+<span class="w">    </span><span class="n">pending_cooldown</span><span class="w"> </span><span class="n">double</span><span class="w"> </span><span class="k">precision</span>
+<span class="p">);</span>
+</code></pre></div>
+<p>To migrate the original three-column table, drain workers, run the following
+once, then restart. Existing admission deadlines and pauses are preserved.
+Keep rows used for ownership permanently. Deleting or resetting a row can
+reissue an old fencing token.</p>
+<div class="highlight"><pre><span></span><code><span class="k">ALTER</span><span class="w"> </span><span class="k">TABLE</span><span class="w"> </span><span class="n">quotas</span><span class="p">.</span><span class="n">pyarallel_quota</span>
+<span class="w">    </span><span class="k">ADD</span><span class="w"> </span><span class="k">COLUMN</span><span class="w"> </span><span class="n">fence</span><span class="w"> </span><span class="nb">bigint</span><span class="w"> </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="w"> </span><span class="k">DEFAULT</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span>
+<span class="w">    </span><span class="k">ADD</span><span class="w"> </span><span class="k">COLUMN</span><span class="w"> </span><span class="n">pending_cooldown</span><span class="w"> </span><span class="n">double</span><span class="w"> </span><span class="k">precision</span><span class="p">;</span>
+</code></pre></div>
+<p>Pass a zero-argument factory for an idle synchronous Psycopg connection
+context with tuple rows. A process-local pool's <code>pool.connection</code> also works.
+The role needs schema usage and SELECT, INSERT and UPDATE on the table.
+Set connection, statement and lock timeouts on the driver or server.
+A database call can outlast a limiter timeout. Database errors propagate.
+A lost commit acknowledgement can cost a slot.</p>
+<h4 id="example-on-two-machines">Example on two machines<a class="headerlink" href="#example-on-two-machines" title="Permanent link">&para;</a></h4>
+<p>Set <code>QUOTA_DSN</code> to the same writable database on both machines. Run the same
+code on each. A burst of one at 100 requests per minute admits one request
+every 0.6 seconds across both machines. A pause on either machine extends
+the shared deadline, including after the worker exits.</p>
+<div class="highlight"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">psycopg</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">pyarallel</span><span class="w"> </span><span class="kn">import</span> <span class="n">Limiter</span><span class="p">,</span> <span class="n">PostgresBusy</span><span class="p">,</span> <span class="n">PostgresLimiterBackend</span><span class="p">,</span> <span class="n">RateLimit</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">connect</span><span class="p">():</span>
+    <span class="k">return</span> <span class="n">psycopg</span><span class="o">.</span><span class="n">connect</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="p">[</span><span class="s2">&quot;QUOTA_DSN&quot;</span><span class="p">],</span> <span class="n">connect_timeout</span><span class="o">=</span><span class="mi">5</span><span class="p">)</span>
+
+<span class="n">quota</span> <span class="o">=</span> <span class="n">PostgresLimiterBackend</span><span class="p">(</span><span class="n">connect</span><span class="p">,</span> <span class="n">schema</span><span class="o">=</span><span class="s2">&quot;quotas&quot;</span><span class="p">)</span>
+<span class="n">rate</span> <span class="o">=</span> <span class="n">RateLimit</span><span class="p">(</span><span class="mi">100</span><span class="p">,</span> <span class="s2">&quot;minute&quot;</span><span class="p">,</span> <span class="n">burst</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
+<span class="n">limiter</span> <span class="o">=</span> <span class="n">Limiter</span><span class="p">(</span><span class="n">rate</span><span class="p">,</span> <span class="n">backend</span><span class="o">=</span><span class="n">quota</span><span class="p">,</span> <span class="n">key</span><span class="o">=</span><span class="s2">&quot;account-42&quot;</span><span class="p">)</span>
+<span class="k">if</span> <span class="n">limiter</span><span class="o">.</span><span class="n">wait</span><span class="p">(</span><span class="n">timeout</span><span class="o">=</span><span class="mi">5</span><span class="p">):</span>
+    <span class="nb">print</span><span class="p">(</span><span class="s2">&quot;One admission on either machine&quot;</span><span class="p">)</span>
+    <span class="c1"># If the response asks for a 60-second pause, call limiter.pause(60).</span>
+</code></pre></div>
+<p>Each admission locks one row, reads the database clock and commits before
+returning. Denials reserve nothing. Use <code>quota.pause(key, seconds)</code> for a
+relative delay or <code>quota.pause_until(key, epoch_seconds)</code> for a Unix deadline.
+Neither shortens an existing pause. Pacing resumes with one slot at expiry.</p>
+<h4 id="exclusive-jobs-and-end-to-start-spacing">Exclusive jobs and end-to-start spacing<a class="headerlink" href="#exclusive-jobs-and-end-to-start-spacing" title="Permanent link">&para;</a></h4>
+<p>For a key that allows a single active operation, use <code>hold</code> on <strong>every</strong>
+participant. It takes a PostgreSQL session advisory lock, then checks the
+rate and pause in the same admission transaction. A denied call raises
+<code>PostgresBusy</code> without consuming a rate slot. Its <code>retry_after</code> is a delay in
+seconds, or <code>None</code> when another session holds the key and its finish time is
+unknown. Retry outside the context. Keep a consistent rate for each key.</p>
+<p>Pass <code>cooldown=2</code> to wait at least two seconds <strong>after the context exits</strong>,
+including on exceptions. A five-second operation starting at time zero
+allows the next operation at seven seconds or later. The admission rate
+and any longer server pause still apply. The default cooldown is zero.
+If the holder dies, the next contender starts the pending cooldown from
+the time it detects the lost session. Later attempts keep this deadline.</p>
+<p>This example uses a separate key from the plain limiter above. Supply a
+<code>send</code> callable that observes the existing network and origin limits and
+returns an object with a <code>retry_after_seconds</code> field and a string <code>value</code>.
+The application owns the <code>results</code> table.</p>
+<div class="highlight"><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">update</span><span class="p">(</span><span class="n">send</span><span class="p">):</span>
+    <span class="n">key</span> <span class="o">=</span> <span class="s2">&quot;exclusive-42&quot;</span>
+    <span class="k">try</span><span class="p">:</span>
+        <span class="k">with</span> <span class="n">quota</span><span class="o">.</span><span class="n">hold</span><span class="p">(</span><span class="n">key</span><span class="p">,</span> <span class="n">rate</span><span class="p">,</span> <span class="n">cooldown</span><span class="o">=</span><span class="mi">2</span><span class="p">)</span> <span class="k">as</span> <span class="n">token</span><span class="p">:</span>
+            <span class="c1"># Check again if any work was queued after admission.</span>
+            <span class="n">delay</span> <span class="o">=</span> <span class="n">quota</span><span class="o">.</span><span class="n">remaining_pause</span><span class="p">(</span><span class="n">key</span><span class="p">,</span> <span class="n">token</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">delay</span><span class="p">:</span>
+                <span class="k">return</span> <span class="s2">&quot;retry&quot;</span><span class="p">,</span> <span class="n">delay</span>
+            <span class="n">result</span> <span class="o">=</span> <span class="n">send</span><span class="p">()</span>
+            <span class="k">if</span> <span class="n">result</span><span class="o">.</span><span class="n">retry_after_seconds</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="n">quota</span><span class="o">.</span><span class="n">pause</span><span class="p">(</span><span class="n">key</span><span class="p">,</span> <span class="n">result</span><span class="o">.</span><span class="n">retry_after_seconds</span><span class="p">)</span>
+                <span class="k">return</span> <span class="s2">&quot;retry&quot;</span><span class="p">,</span> <span class="n">result</span><span class="o">.</span><span class="n">retry_after_seconds</span>
+            <span class="k">with</span> <span class="n">quota</span><span class="o">.</span><span class="n">fenced</span><span class="p">(</span><span class="n">key</span><span class="p">,</span> <span class="n">token</span><span class="p">)</span> <span class="k">as</span> <span class="n">db</span><span class="p">:</span>
+                <span class="n">db</span><span class="o">.</span><span class="n">execute</span><span class="p">(</span>
+                    <span class="s2">&quot;INSERT INTO results (source, value) VALUES (</span><span class="si">%s</span><span class="s2">, </span><span class="si">%s</span><span class="s2">)&quot;</span><span class="p">,</span>
+                    <span class="p">(</span><span class="n">key</span><span class="p">,</span> <span class="n">result</span><span class="o">.</span><span class="n">value</span><span class="p">),</span>
+                <span class="p">)</span>
+            <span class="k">return</span> <span class="s2">&quot;saved&quot;</span><span class="p">,</span> <span class="n">token</span>
+    <span class="k">except</span> <span class="n">PostgresBusy</span> <span class="k">as</span> <span class="n">busy</span><span class="p">:</span>
+        <span class="k">return</span> <span class="s2">&quot;retry&quot;</span><span class="p">,</span> <span class="n">busy</span><span class="o">.</span><span class="n">retry_after</span>
+</code></pre></div>
+<p>For whole-job ownership without consuming an admission slot, omit <code>rate</code>.
+In that case keep a per-request limiter inside the job. A pause still blocks
+ownership. Ordinary <code>acquire</code> and <code>Limiter.wait</code> calls only coordinate
+admission. They do not compete for the exclusive lock. Avoid acquiring two
+rate slots for one request. Keep transport-level pacing for every outgoing
+request and retry, including when a job produces several network calls.
+A new pause can arrive after the final check. An already sent request
+cannot be recalled.</p>
+<h4 id="fencing-and-failure-boundaries">Fencing and failure boundaries<a class="headerlink" href="#fencing-and-failure-boundaries" title="Permanent link">&para;</a></h4>
+<p>Each grant increments a durable per-key token. Use the exact key and token
+for every protected write. A fenced transaction locks the quota row,
+checks the token and verifies the owner session is still present. If the
+owner has exited or a successor has taken over, it raises <code>StaleFence</code>
+before entering the body. A successor waits for an already admitted write
+transaction to finish. Let the context commit or roll back the writes.
+Keep transactions short and do not nest quota operations on the same key
+inside them. This fence covers writes made in the transaction. Other
+databases and external side effects need their own enforcement.</p>
+<p><code>hold</code> requires an exclusively checked-out, session-pinned connection through
+exit, including during idle periods. Transaction pooling cannot provide
+that guarantee. A second checkout serves <code>fenced</code>, <code>remaining_pause</code> or
+<code>pause</code>. Size the pool for all concurrent holders plus independent progress
+on these calls. Session loss releases the lock when PostgreSQL detects the
+disconnect. A stalled but connected process keeps its lock. A process that
+loses its session must stop work. A replacement must obtain a fresh token.</p>
 <h2 id="per-key-limiting-without-head-of-line-blocking-keyedlimiter">Per-Key Limiting Without Head-of-Line Blocking (<code>KeyedLimiter</code>)<a class="headerlink" href="#per-key-limiting-without-head-of-line-blocking-keyedlimiter" title="Permanent link">&para;</a></h2>
 <p>When fanning out across many hosts, tenants, or networks, one slow or rate-limited target should <strong>never</strong> stall healthy targets. <code>KeyedLimiter</code> maintains per-key pacing and concurrency caps with non-FIFO admission across keys (while preserving FIFO order <em>within</em> each key):</p>
 <div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">urllib.parse</span><span class="w"> </span><span class="kn">import</span> <span class="n">urlparse</span>

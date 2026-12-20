@@ -1442,17 +1442,6 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#any-contributions-you-make-will-be-under-the-mit-license" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Any Contributions You Make Will Be Under the MIT License
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
   <a href="#report-bugs-using-githubs-issue-tracker" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1493,6 +1482,23 @@
       
     </span>
   </a>
+  
+    <nav class="md-nav" aria-label="Running Tests">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#optional-postgresql-tests" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Optional PostgreSQL tests
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
   
 </li>
       
@@ -1872,17 +1878,6 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#any-contributions-you-make-will-be-under-the-mit-license" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Any Contributions You Make Will Be Under the MIT License
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
   <a href="#report-bugs-using-githubs-issue-tracker" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1923,6 +1918,23 @@
       
     </span>
   </a>
+  
+    <nav class="md-nav" aria-label="Running Tests">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#optional-postgresql-tests" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Optional PostgreSQL tests
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
   
 </li>
       
@@ -1976,8 +1988,6 @@
 <li>Make sure your code lints.</li>
 <li>Issue that pull request!</li>
 </ol>
-<h2 id="any-contributions-you-make-will-be-under-the-mit-license">Any Contributions You Make Will Be Under the MIT License<a class="headerlink" href="#any-contributions-you-make-will-be-under-the-mit-license" title="Permanent link">&para;</a></h2>
-<p>In short, when you submit code changes, your submissions are understood to be under the same <a href="http://choosealicense.com/licenses/mit/">MIT License</a> that covers the project. Feel free to contact the maintainers if that's a concern.</p>
 <h2 id="report-bugs-using-githubs-issue-tracker">Report Bugs Using GitHub's <a href="https://github.com/oneryalcin/pyarallel/issues">Issue Tracker</a><a class="headerlink" href="#report-bugs-using-githubs-issue-tracker" title="Permanent link">&para;</a></h2>
 <p>We use GitHub issues to track public bugs. Report a bug by <a href="https://github.com/oneryalcin/pyarallel/issues/new">opening a new issue</a>; it's that easy!</p>
 <h2 id="write-bug-reports-with-detail-background-and-sample-code">Write Bug Reports With Detail, Background, and Sample Code<a class="headerlink" href="#write-bug-reports-with-detail-background-and-sample-code" title="Permanent link">&para;</a></h2>
@@ -2002,8 +2012,15 @@
 <h2 id="running-tests">Running Tests<a class="headerlink" href="#running-tests" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code>uv<span class="w"> </span>run<span class="w"> </span>python<span class="w"> </span>-m<span class="w"> </span>pytest<span class="w"> </span>tests/<span class="w"> </span>-q
 </code></pre></div>
+<h3 id="optional-postgresql-tests">Optional PostgreSQL tests<a class="headerlink" href="#optional-postgresql-tests" title="Permanent link">&para;</a></h3>
+<p>Run <code>uv sync --extra postgres</code> and set <code>PYARALLEL_TEST_POSTGRES_DSN</code> to a
+dedicated disposable PostgreSQL database where the test role can create
+schemas. Run <code>uv run --extra postgres pytest tests/test_postgres_backend.py</code>.
+Each integration test creates its own schema and drops it on teardown.
+Without the variable, only the offline cases run in this file.</p>
 <h2 id="license">License<a class="headerlink" href="#license" title="Permanent link">&para;</a></h2>
-<p>By contributing, you agree that your contributions will be licensed under its MIT License.</p>
+<p>By contributing, you agree to license your contributions under the project’s
+<a href="https://github.com/oneryalcin/pyarallel/blob/main/LICENSE.md">MIT + NO CLAUDE (MITNC-1.0)</a> license.</p>
 
 
 
