@@ -56,12 +56,29 @@ class LimiterBackend(Protocol):
         ...
 
 
-class PostgresLimiterBackend:
-    """Share rate budgets and pauses across hosts through PostgreSQL.
+class PostgresBusy(BlockingIOError):
+    """Ownership denied. retry_after is seconds or None for a live holder."""
 
-    Supply a factory for an idle Psycopg 3 connection context (including
-    a pool's connection method). Provision the schema's pyarallel_quota
-    table before use. Each operation commits before returning a grant.
+    def __init__(self, retry_after: float | None) -> None:
+        self.retry_after = retry_after
+        super().__init__(retry_after)
+
+    def __str__(self) -> str:
+        if self.retry_after is None:
+            return "another session owns this key"
+        return f"retry admission in {self.retry_after:g} seconds"
+
+
+class StaleFence(RuntimeError):
+    """A write no longer belongs to the current owner of this key."""
+
+
+class PostgresLimiterBackend:
+    """Share rate budgets, pauses and optional exclusive ownership across hosts.
+
+    Supply a factory for an idle Psycopg 3 connection context. Provision the
+    schema's pyarallel_quota table before use. Each grant commits before it
+    reaches the caller. Exclusive holds need a dedicated session until exit.
     """
 
     def __init__(
@@ -76,65 +93,235 @@ class PostgresLimiterBackend:
         self._connect = connect
 
     @contextlib.contextmanager
-    def _locked(self, key: str) -> Iterator[tuple[Any, float, float, float]]:
-        with self._connect() as db:
-            if db.info.transaction_status != 0:  # Psycopg TransactionStatus.IDLE
-                raise RuntimeError("expected an idle PostgreSQL connection")
-            with db.transaction():
-                db.execute(
-                    f"INSERT INTO {self._table} (key, next_allowed, not_before) "
-                    "VALUES (%s, 0, 0) ON CONFLICT (key) DO NOTHING",
-                    (key,),
-                )
-                next_allowed, not_before = db.execute(
-                    f"SELECT next_allowed, not_before FROM {self._table} "
-                    "WHERE key = %s FOR UPDATE",
-                    (key,),
-                ).fetchone()
-                # Read time after contention, not at transaction start.
-                (now,) = db.execute(
-                    "SELECT extract(epoch FROM clock_timestamp())::float8"
-                ).fetchone()
-                yield db, now, next_allowed, not_before
+    def _locked(self, db: Any, key: str) -> Iterator[tuple[float, float]]:
+        if db.info.transaction_status != 0:  # Psycopg TransactionStatus.IDLE
+            raise RuntimeError("expected an idle PostgreSQL connection")
+        with db.transaction():
+            db.execute(
+                f"INSERT INTO {self._table} (key, next_allowed, not_before) "
+                "VALUES (%s, 0, 0) ON CONFLICT (key) DO NOTHING",
+                (key,),
+            )
+            next_allowed, not_before = db.execute(
+                f"SELECT next_allowed, not_before FROM {self._table} "
+                "WHERE key = %s FOR UPDATE",
+                (key,),
+            ).fetchone()
+            yield next_allowed, not_before
+
+    @staticmethod
+    def _now(db: Any) -> float:
+        # Read the primary clock only after the relevant locks are held.
+        (now,) = db.execute(
+            "SELECT extract(epoch FROM clock_timestamp())::float8"
+        ).fetchone()
+        return float(now)
+
+    def _live(self, db: Any, key: str, token: int) -> bool:
+        # A contender's lock must never validate an older token, even if
+        # its grant rolls back before its session lock is released. Use a
+        # distinct advisory ID per generation, derived from schema and key.
+        # The pg_locks view splits a bigint lock into two 32-bit fields.
+        return (
+            db.execute(
+                "SELECT 1 FROM pg_catalog.pg_locks WHERE locktype = 'advisory' "
+                "AND granted AND mode = 'ExclusiveLock' AND objsubid = 1 "
+                "AND database = (SELECT oid FROM pg_catalog.pg_database "
+                "WHERE datname = current_database()) "
+                "AND ((classid::bigint << 32) | objid::bigint) "
+                "= (hashtextextended(%s, 0) # %s::bigint)",
+                (f"{self._table}:{key}", token),
+            ).fetchone()
+            is not None
+        )
+
+    def _admit(
+        self,
+        db: Any,
+        key: str,
+        rate: RateLimit | None,
+        now: float,
+        next_allowed: float,
+        not_before: float,
+    ) -> float:
+        if rate is None:
+            return max(0.0, not_before - now)
+        interval = 1.0 / rate.per_second
+        allowance = (rate.burst - 1) * interval
+        if not_before:
+            # At the end of a pause release one slot, never a full burst.
+            next_allowed = max(next_allowed, not_before + allowance)
+        wait = max(not_before, next_allowed - allowance) - now
+        if wait > 0:
+            return wait
+        new_next = max(now, next_allowed) + interval
+        if not math.isfinite(new_next) or new_next <= max(now, next_allowed):
+            raise ValueError("rate exceeds PostgreSQL clock precision")
+        result = db.execute(
+            f"UPDATE {self._table} SET next_allowed = %s, not_before = 0 "
+            "WHERE key = %s",
+            (new_next, key),
+        )
+        if result.rowcount != 1:
+            raise RuntimeError("quota update failed")
+        return 0.0
 
     def acquire(self, key: str, rate: RateLimit) -> float:
         """Grant one slot or return a retry delay without reserving capacity."""
-        interval = 1.0 / rate.per_second
-        allowance = (rate.burst - 1) * interval
-        with self._locked(key) as (db, now, next_allowed, not_before):
-            if not_before:
-                # At the end of a pause release one slot, never a full burst.
-                next_allowed = max(next_allowed, not_before + allowance)
-            wait = max(not_before, next_allowed - allowance) - now
-            if wait > 0:
-                return wait
-            new_next = max(now, next_allowed) + interval
-            if not math.isfinite(new_next) or new_next <= max(now, next_allowed):
-                raise ValueError("rate exceeds PostgreSQL clock precision")
-            result = db.execute(
-                f"UPDATE {self._table} SET next_allowed = %s, not_before = 0 "
-                "WHERE key = %s",
-                (new_next, key),
-            )
-            if result.rowcount != 1:
-                raise RuntimeError("quota update failed")
-            return 0.0
+        with self._connect() as db, self._locked(db, key) as state:
+            return self._admit(db, key, rate, self._now(db), *state)
 
     def pause(self, key: str, seconds: float) -> None:
-        """Extend the shared pause for this key without shortening prior waits."""
+        """Extend the shared pause by a duration measured from database time."""
         if not math.isfinite(seconds):
             raise ValueError("pause seconds must be finite")
-        if seconds <= 0:
-            return
-        with self._locked(key) as (db, now, _, not_before):
-            deadline = now + seconds
-            if deadline > not_before:
+        if seconds > 0:
+            self._pause(key, seconds, relative=True)
+
+    def pause_until(self, key: str, epoch_seconds: float) -> None:
+        """Extend the pause to an absolute Unix timestamp, in seconds."""
+        if not math.isfinite(epoch_seconds):
+            raise ValueError("pause deadline must be finite")
+        self._pause(key, epoch_seconds, relative=False)
+
+    def _pause(self, key: str, value: float, *, relative: bool) -> None:
+        with self._connect() as db, self._locked(db, key) as (_, not_before):
+            now = self._now(db)
+            deadline = now + value if relative else value
+            if deadline > max(now, not_before):
                 result = db.execute(
                     f"UPDATE {self._table} SET not_before = %s WHERE key = %s",
                     (deadline, key),
                 )
                 if result.rowcount != 1:
                     raise RuntimeError("quota update failed")
+
+    def _finish(
+        self, db: Any, key: str, token: int, now: float, cooldown: float
+    ) -> None:
+        # Compare the token even on cleanup. A resumed old worker may never
+        # shorten or clear the next owner's pending completion delay.
+        result = db.execute(
+            f"UPDATE {self._table} SET pending_cooldown = NULL, "
+            "not_before = greatest(not_before, %s) "
+            "WHERE key = %s AND fence = %s AND pending_cooldown IS NOT NULL",
+            (now + cooldown if cooldown else 0.0, key, token),
+        )
+        if result.rowcount != 1:
+            raise StaleFence("ownership changed before release")
+
+    @contextlib.contextmanager
+    def hold(
+        self,
+        key: str,
+        rate: RateLimit | None = None,
+        *,
+        cooldown: float = 0.0,
+    ) -> Iterator[int]:
+        """Claim one exclusive session and yield its durable fencing token.
+
+        Raises PostgresBusy on contention, pacing or pause. Set cooldown to
+        enforce end-to-start spacing in addition to any admission rate.
+        Use fenced(key, token) for each protected write transaction.
+        """
+        if isinstance(cooldown, bool) or not math.isfinite(cooldown) or cooldown < 0:
+            raise ValueError("cooldown must be nonnegative and finite")
+        name = f"{self._table}:{key}"
+        with self._connect() as db:
+            acquired: bool | None = False
+            try:
+                # Always lock the row first. A writer holding the row can
+                # finish before the session changes hands, never afterward.
+                with self._locked(db, key) as (next_allowed, not_before):
+                    previous, pending = db.execute(
+                        f"SELECT fence, pending_cooldown FROM {self._table} "
+                        "WHERE key = %s",
+                        (key,),
+                    ).fetchone()
+                    if pending is not None and self._live(db, key, previous):
+                        raise PostgresBusy(None)
+                    lock = (name, previous + 1)
+                    acquired = None  # unknown if connection fails during query
+                    (acquired,) = db.execute(
+                        "SELECT pg_try_advisory_lock(hashtextextended(%s, 0) "
+                        "# %s::bigint)",
+                        lock,
+                    ).fetchone()
+                    if not acquired:
+                        raise PostgresBusy(None)
+                    now = self._now(db)
+                    if pending is not None:
+                        # A previous session died. Its actual completion time
+                        # is unknown, so start its cooldown now, exactly once.
+                        self._finish(db, key, previous, now, pending)
+                        if pending:
+                            not_before = max(not_before, now + pending)
+                    wait = self._admit(db, key, rate, now, next_allowed, not_before)
+                    if not wait:
+                        (token,) = db.execute(
+                            f"UPDATE {self._table} SET fence = fence + 1, "
+                            "pending_cooldown = %s WHERE key = %s RETURNING fence",
+                            (cooldown, key),
+                        ).fetchone()
+                # Commit a recovered cooldown even if this attempt was denied.
+                if wait:
+                    raise PostgresBusy(wait)
+                try:
+                    yield token
+                finally:
+                    with self._locked(db, key):
+                        self._finish(db, key, token, self._now(db), cooldown)
+            finally:
+                if acquired is None:
+                    db.close()
+                elif acquired:
+                    # Never return a session with an uncertain lock to a pool.
+                    try:
+                        with db.transaction():
+                            (released,) = db.execute(
+                                "SELECT pg_advisory_unlock(hashtextextended(%s, 0) "
+                                "# %s::bigint)",
+                                lock,
+                            ).fetchone()
+                            if not released:
+                                raise StaleFence("session no longer owns the key")
+                    except BaseException:
+                        db.close()
+                        raise
+
+    def remaining_pause(self, key: str, token: int) -> float:
+        """Recheck a queued grant immediately before dispatch, without charging."""
+        with self.fenced(key, token) as db:
+            (wait,) = db.execute(
+                "SELECT not_before - extract(epoch FROM clock_timestamp())::float8 "
+                f"FROM {self._table} WHERE key = %s",
+                (key,),
+            ).fetchone()
+            return max(0.0, float(wait))
+
+    @contextlib.contextmanager
+    def fenced(self, key: str, token: int) -> Iterator[Any]:
+        """Open a write transaction only for a live, current ownership token.
+
+        The connection is separate from the checked-out holder session.
+        Keep all protected writes inside the context and let it commit.
+        """
+        if isinstance(token, bool) or not isinstance(token, int) or token <= 0:
+            raise ValueError("expected a positive fencing token")
+        with self._connect() as db:
+            if db.info.transaction_status != 0:
+                raise RuntimeError("expected an idle PostgreSQL connection")
+            with db.transaction():
+                row = db.execute(
+                    f"SELECT fence, pending_cooldown FROM {self._table} "
+                    "WHERE key = %s FOR UPDATE",
+                    (key,),
+                ).fetchone()
+                if row is None or row[0] != token or row[1] is None:
+                    raise StaleFence("ownership token is no longer current")
+                if not self._live(db, key, token):
+                    raise StaleFence("owner session disconnected")
+                yield db
 
 
 class SqliteLimiterBackend:

@@ -41,6 +41,38 @@ jobs:
       - name: Docs (strict)
         run: DISABLE_MKDOCS_2_WARNING=true uv run mkdocs build --strict
 
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: quota_test
+          POSTGRES_USER: test_owner
+          POSTGRES_PASSWORD: ci-${{ github.run_id }}
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U test_owner -d quota_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked --no-default-groups --group test --extra postgres
+      - name: PostgreSQL pacing, recovery and fenced writes
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: ${{ job.services.postgres.ports[5432] }}
+          PGUSER: test_owner
+          PGPASSWORD: ci-${{ github.run_id }}
+          PYARALLEL_TEST_POSTGRES_DSN: dbname=quota_test
+        run: uv run --no-sync pytest -q tests/test_postgres_backend.py
+
   # Free-threaded builds run the test suite with the GIL off. Test deps
   # only: the dev group cannot build on 3.13t (cffi, via mkdocs-material),
   # and lint/type/docs are ABI-independent — they already run above.
