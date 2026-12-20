@@ -9,7 +9,7 @@
   <a href="https://pypi.org/project/pyarallel/"><img src="https://img.shields.io/pypi/v/pyarallel" alt="PyPI"></a>
   <a href="https://pepy.tech/project/pyarallel"><img src="https://static.pepy.tech/badge/pyarallel/month" alt="PyPI downloads"></a>
   <a href="https://pypi.org/project/pyarallel/"><img src="https://img.shields.io/pypi/pyversions/pyarallel" alt="Python versions"></a>
-  <a href="https://github.com/oneryalcin/pyarallel/blob/main/LICENSE.md"><img src="https://img.shields.io/github/license/oneryalcin/pyarallel" alt="License"></a>
+  <a href="LICENSE.md"><img src="https://img.shields.io/badge/license-MITNC--1.0-blue" alt="MITNC-1.0"></a>
 </div>
 
 ---
@@ -23,6 +23,32 @@ Fanning out over an API — LLM calls, embeddings, web scraping, SaaS syncs — 
 ```bash
 pip install pyarallel
 ```
+
+### Sharing a quota across hosts
+
+Install this checkout with `pip install '.[postgres]'`, provision the
+[quota table](docs/user-guide/rate-limiting-and-concurrency.md#postgresql)
+and set `QUOTA_DSN` in each process. This example admits one operation
+per second across all participants using the same key.
+
+```python
+import os
+import psycopg
+from pyarallel import Limiter, PostgresLimiterBackend, RateLimit
+
+def connect():
+    return psycopg.connect(os.environ["QUOTA_DSN"], connect_timeout=5)
+
+backend = PostgresLimiterBackend(connect, schema="quotas")
+limiter = Limiter(RateLimit(1, "second"), backend=backend, key="api")
+if limiter.wait(timeout=5):
+    print("Slot granted")
+```
+
+For one active job at a time across machines, use
+[`backend.hold` and fenced writes](docs/user-guide/rate-limiting-and-concurrency.md#exclusive-jobs-and-end-to-start-spacing).
+Set `cooldown` for an additional delay after each operation. Keep network
+pacing in the transport. The caller provisions and maintains the quota table.
 
 ## Start Simple, Add Policies When the API Pushes Back
 
@@ -216,4 +242,6 @@ A fake quota-enforcing API starts on localhost. First, a plain thread-pool contr
 
 ## License
 
-MIT — see [LICENSE.md](LICENSE.md).
+This version uses [MIT + NO CLAUDE (MITNC-1.0)](LICENSE.md).
+The [original MIT notice](LICENSE-MIT.md) is retained for previously
+published MIT material.

@@ -25,7 +25,10 @@ from .limiter import (
     KeyedLimiter,
     Limiter,
     LimiterBackend,
+    PostgresBusy,
+    PostgresLimiterBackend,
     SqliteLimiterBackend,
+    StaleFence,
 )
 from .policies import RateLimit, Retry
 from .result import (
@@ -51,6 +54,9 @@ __all__ = [
     "KeyedLimiter",
     "Bulkhead",
     "LimiterBackend",
+    "PostgresBusy",
+    "PostgresLimiterBackend",
+    "StaleFence",
     "SqliteLimiterBackend",
     "Clock",
     "RunContext",

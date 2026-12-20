@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Adopt MIT + NO CLAUDE (MITNC-1.0) for this version. Retain the original
+  MIT notice for previously published MIT material in `LICENSE-MIT.md`.
+
+- Add `PostgresLimiterBackend` and the optional `postgres` extra for shared
+  per-key pacing and Retry-After pauses across hosts.
+- Add PostgreSQL exclusive ownership with durable fencing tokens, checked
+  writes, absolute pause deadlines and optional end-to-start cooldowns
+  (#112). Existing users of the three-column quota table can apply the
+  two-column migration in the rate limiting guide before using ownership.
+
 ## 0.15.0 — 2026-12-12 — flexible quotas, breaker deferral, keyed wait & backend resilience
 
 - New: arbitrary `RateLimit` periods (#100) — `per=` now accepts any positive

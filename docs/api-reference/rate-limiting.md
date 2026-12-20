@@ -83,6 +83,30 @@ Zero-dependency SQLite GCRA backend (`BEGIN IMMEDIATE`, SQLite `unixepoch('subse
 
 ---
 
+## `PostgresLimiterBackend`
+
+`PostgresLimiterBackend(connect, *, schema)` implements `LimiterBackend`
+with one PostgreSQL transaction per attempt or positive pause.
+Pass an idle Psycopg 3 connection context factory and a lowercase ASCII
+schema identifier of up to 63 characters. The caller owns any pool.
+See [PostgreSQL setup and migration](../user-guide/rate-limiting-and-concurrency.md#postgresql).
+
+| Method | Contract |
+|---|---|
+| `acquire(key, rate)` | Return 0 on admission or the remaining delay in seconds on denial. |
+| `pause(key, seconds)` | Extend the shared pause relative to the database clock. |
+| `pause_until(key, epoch_seconds)` | Extend the pause to an absolute Unix timestamp in seconds. |
+| `hold(key, rate=None, *, cooldown=0.0)` | Context manager for one exclusive owner. Yields an increasing per-key integer token. The optional rate is charged once at entry. The cooldown starts at exit, including on exceptions. |
+| `remaining_pause(key, token)` | Verify ownership and return nonnegative seconds of shared pause without consuming a second slot. |
+| `fenced(key, token)` | Open a transaction on a separate connection for guarded writes. Keep all writes inside the context. |
+
+`PostgresBusy` extends `BlockingIOError`. Its `retry_after` is a positive
+delay in seconds for pacing or a pause, or `None` for contention.
+`StaleFence` extends `RuntimeError` and signals lost ownership.
+Use a dedicated session for each holder. A pool must also have space for
+an independent transaction. All contenders must use `hold` for a key to
+have exclusive ownership.
+
 ## `KeyedLimiter`
 
 <!-- docs-check: skip -->

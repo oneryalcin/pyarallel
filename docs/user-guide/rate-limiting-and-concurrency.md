@@ -10,6 +10,7 @@ Pyarallel separates **rate specs** (`RateLimit`) from **runtime pacing state** (
 | Multiple calls/functions share one API key | `Limiter(RateLimit(100, "minute"))` | One shared token bucket + shared `Retry-After` pause |
 | Quota is unknown or shared with other clients | `Limiter(RateLimit(100, "minute"), adaptive=True)` | Cuts rate on 429/503 and recovers smoothly (AIMD) |
 | Multiple OS processes share one quota | `Limiter(..., backend=SqliteLimiterBackend("rate.db"), key="api")` | Single-row SQLite GCRA coordinates spacing and pauses across processes |
+| Across machines | [PostgresLimiterBackend](#postgresql) | Shared rate budgets, pauses and optional exclusive job ownership |
 | Fan-out across many hosts/tenants/keys | `KeyedLimiter(key=..., rate=..., max_in_flight=...)` | Per-key rate & concurrency caps without head-of-line blocking |
 | Shared concurrency cap (no rate limit) | `Bulkhead(8)` | Reusable cross-operation in-flight cap (e.g., DB pool limit) |
 
@@ -95,7 +96,143 @@ finally:
 
 - Uses single-row GCRA under SQLite `BEGIN IMMEDIATE` transactions with SQLite's own `unixepoch('subsec')` clock.
 - Database files are created with `0o600` permissions and fail closed on backend errors.
-- To coordinate across **machines** (e.g., Postgres or Redis), implement the 2-method `LimiterBackend` protocol (`acquire(key, rate) -> float` returning seconds to wait, and `pause(key, seconds) -> None`).
+- Other stores can implement the two-method `LimiterBackend` protocol.
+
+### PostgreSQL
+
+Install `pyarallel[postgres]` for Psycopg 3. Provision a dedicated schema once
+on a single writable PostgreSQL primary. Every participating machine uses
+the same database, schema, logical key, rate and burst.
+
+```sql
+CREATE SCHEMA quotas;
+CREATE TABLE quotas.pyarallel_quota (
+    key text PRIMARY KEY,
+    next_allowed double precision NOT NULL,
+    not_before double precision NOT NULL,
+    fence bigint NOT NULL DEFAULT 0,
+    pending_cooldown double precision
+);
+```
+
+To migrate the original three-column table, drain workers, run the following
+once, then restart. Existing admission deadlines and pauses are preserved.
+Keep rows used for ownership permanently. Deleting or resetting a row can
+reissue an old fencing token.
+
+```sql
+ALTER TABLE quotas.pyarallel_quota
+    ADD COLUMN fence bigint NOT NULL DEFAULT 0,
+    ADD COLUMN pending_cooldown double precision;
+```
+
+Pass a zero-argument factory for an idle synchronous Psycopg connection
+context with tuple rows. A process-local pool's `pool.connection` also works.
+The role needs schema usage and SELECT, INSERT and UPDATE on the table.
+Set connection, statement and lock timeouts on the driver or server.
+A database call can outlast a limiter timeout. Database errors propagate.
+A lost commit acknowledgement can cost a slot.
+
+#### Example on two machines
+
+Set `QUOTA_DSN` to the same writable database on both machines. Run the same
+code on each. A burst of one at 100 requests per minute admits one request
+every 0.6 seconds across both machines. A pause on either machine extends
+the shared deadline, including after the worker exits.
+
+```python
+import os
+import psycopg
+from pyarallel import Limiter, PostgresBusy, PostgresLimiterBackend, RateLimit
+
+def connect():
+    return psycopg.connect(os.environ["QUOTA_DSN"], connect_timeout=5)
+
+quota = PostgresLimiterBackend(connect, schema="quotas")
+rate = RateLimit(100, "minute", burst=1)
+limiter = Limiter(rate, backend=quota, key="account-42")
+if limiter.wait(timeout=5):
+    print("One admission on either machine")
+    # If the response asks for a 60-second pause, call limiter.pause(60).
+```
+
+Each admission locks one row, reads the database clock and commits before
+returning. Denials reserve nothing. Use `quota.pause(key, seconds)` for a
+relative delay or `quota.pause_until(key, epoch_seconds)` for a Unix deadline.
+Neither shortens an existing pause. Pacing resumes with one slot at expiry.
+
+#### Exclusive jobs and end-to-start spacing
+
+For a key that allows a single active operation, use `hold` on **every**
+participant. It takes a PostgreSQL session advisory lock, then checks the
+rate and pause in the same admission transaction. A denied call raises
+`PostgresBusy` without consuming a rate slot. Its `retry_after` is a delay in
+seconds, or `None` when another session holds the key and its finish time is
+unknown. Retry outside the context. Keep a consistent rate for each key.
+
+Pass `cooldown=2` to wait at least two seconds **after the context exits**,
+including on exceptions. A five-second operation starting at time zero
+allows the next operation at seven seconds or later. The admission rate
+and any longer server pause still apply. The default cooldown is zero.
+If the holder dies, the next contender starts the pending cooldown from
+the time it detects the lost session. Later attempts keep this deadline.
+
+This example uses a separate key from the plain limiter above. Supply a
+`send` callable that observes the existing network and origin limits and
+returns an object with a `retry_after_seconds` field and a string `value`.
+The application owns the `results` table.
+
+```python
+def update(send):
+    key = "exclusive-42"
+    try:
+        with quota.hold(key, rate, cooldown=2) as token:
+            # Check again if any work was queued after admission.
+            delay = quota.remaining_pause(key, token)
+            if delay:
+                return "retry", delay
+            result = send()
+            if result.retry_after_seconds is not None:
+                quota.pause(key, result.retry_after_seconds)
+                return "retry", result.retry_after_seconds
+            with quota.fenced(key, token) as db:
+                db.execute(
+                    "INSERT INTO results (source, value) VALUES (%s, %s)",
+                    (key, result.value),
+                )
+            return "saved", token
+    except PostgresBusy as busy:
+        return "retry", busy.retry_after
+```
+
+For whole-job ownership without consuming an admission slot, omit `rate`.
+In that case keep a per-request limiter inside the job. A pause still blocks
+ownership. Ordinary `acquire` and `Limiter.wait` calls only coordinate
+admission. They do not compete for the exclusive lock. Avoid acquiring two
+rate slots for one request. Keep transport-level pacing for every outgoing
+request and retry, including when a job produces several network calls.
+A new pause can arrive after the final check. An already sent request
+cannot be recalled.
+
+#### Fencing and failure boundaries
+
+Each grant increments a durable per-key token. Use the exact key and token
+for every protected write. A fenced transaction locks the quota row,
+checks the token and verifies the owner session is still present. If the
+owner has exited or a successor has taken over, it raises `StaleFence`
+before entering the body. A successor waits for an already admitted write
+transaction to finish. Let the context commit or roll back the writes.
+Keep transactions short and do not nest quota operations on the same key
+inside them. This fence covers writes made in the transaction. Other
+databases and external side effects need their own enforcement.
+
+`hold` requires an exclusively checked-out, session-pinned connection through
+exit, including during idle periods. Transaction pooling cannot provide
+that guarantee. A second checkout serves `fenced`, `remaining_pause` or
+`pause`. Size the pool for all concurrent holders plus independent progress
+on these calls. Session loss releases the lock when PostgreSQL detects the
+disconnect. A stalled but connected process keeps its lock. A process that
+loses its session must stop work. A replacement must obtain a fresh token.
 
 ## Per-Key Limiting Without Head-of-Line Blocking (`KeyedLimiter`)
 

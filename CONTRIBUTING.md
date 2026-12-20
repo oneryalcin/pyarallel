@@ -19,9 +19,6 @@ We use GitHub to host code, to track issues and feature requests, as well as acc
 5. Make sure your code lints.
 6. Issue that pull request!
 
-## Any Contributions You Make Will Be Under the MIT License
-In short, when you submit code changes, your submissions are understood to be under the same [MIT License](http://choosealicense.com/licenses/mit/) that covers the project. Feel free to contact the maintainers if that's a concern.
-
 ## Report Bugs Using GitHub's [Issue Tracker](https://github.com/oneryalcin/pyarallel/issues)  
 
 We use GitHub issues to track public bugs. Report a bug by [opening a new issue](https://github.com/oneryalcin/pyarallel/issues/new); it's that easy!
@@ -52,6 +49,15 @@ We use GitHub issues to track public bugs. Report a bug by [opening a new issue]
 uv run python -m pytest tests/ -q
 ```
 
+### Optional PostgreSQL tests
+
+Run `uv sync --extra postgres` and set `PYARALLEL_TEST_POSTGRES_DSN` to a
+dedicated disposable PostgreSQL database where the test role can create
+schemas. Run `uv run --extra postgres pytest tests/test_postgres_backend.py`.
+Each integration test creates its own schema and drops it on teardown.
+Without the variable, only the offline cases run in this file.
+
 ## License
 
-By contributing, you agree that your contributions will be licensed under its MIT License.
+By contributing, you agree to license your contributions under the project’s
+[MIT + NO CLAUDE (MITNC-1.0)](LICENSE.md) license.

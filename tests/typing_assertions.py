@@ -20,6 +20,7 @@ from pyarallel import (
     KeyedLimiter,
     Limiter,
     ParallelResult,
+    PostgresLimiterBackend,
     RateLimit,
     Retry,
     RunContext,
@@ -367,3 +368,12 @@ async def check_api_symmetry() -> None:
         pass
     async for _aitem2 in fetch_many.stream(["u"], stop=token):
         pass
+
+
+def check_postgres_ownership(backend: PostgresLimiterBackend) -> None:
+    with backend.hold("api", RateLimit(100, "minute"), cooldown=0.5) as token:
+        assert_type(token, int)
+        assert_type(backend.remaining_pause("api", token), float)
+        assert_type(backend.pause_until("api", 100.0), None)
+        with backend.fenced("api", token) as db:
+            db.execute("SELECT 1")
