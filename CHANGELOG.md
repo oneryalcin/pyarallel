@@ -1,16 +1,22 @@
 # Changelog
 
-## Unreleased
+## 0.16.0 — 2026-12-20 — PostgreSQL shared quotas, exclusive ownership & signal-safe stop
 
-- Adopt MIT + NO CLAUDE (MITNC-1.0) for this version. Retain the original
-  MIT notice for previously published MIT material in `LICENSE-MIT.md`.
-
-- Add `PostgresLimiterBackend` and the optional `postgres` extra for shared
-  per-key pacing and Retry-After pauses across hosts.
-- Add PostgreSQL exclusive ownership with durable fencing tokens, checked
-  writes, absolute pause deadlines and optional end-to-start cooldowns
-  (#112). Existing users of the three-column quota table can apply the
-  two-column migration in the rate limiting guide before using ownership.
+- License: adopt MIT + NO CLAUDE (MITNC-1.0) for this version. Retain the
+  original MIT notice for previously published MIT material in `LICENSE-MIT.md`.
+- New: add `PostgresLimiterBackend` (plus `PostgresBusy` and `StaleFence`) and
+  the optional `postgres` extra for shared per-key pacing and `Retry-After`
+  pauses across hosts.
+- New: add PostgreSQL exclusive ownership with durable fencing tokens, checked
+  writes, absolute pause deadlines, and optional end-to-start cooldowns (#112).
+  Existing users of the three-column quota table can apply the two-column
+  migration in the rate limiting guide before using ownership.
+- Fix: eliminate single-thread POSIX signal-handler self-deadlocks in
+  `StopToken`, `RunContext._wait_stop`, `interrupt="stop"`, and
+  `_SyncCollectedRun.completions` (switching to `queue.SimpleQueue` and
+  non-blocking stop flush), remove non-reentrant `print()` from the signal
+  handler in `examples/07_production_api_job.py`, and bound the entire child
+  subprocess lifetime in `tests/test_production_template.py` (#114).
 
 ## 0.15.0 — 2026-12-12 — flexible quotas, breaker deferral, keyed wait & backend resilience
 
