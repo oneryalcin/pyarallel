@@ -199,7 +199,10 @@ class _SyncCollectedRun:
         self.max_deferred = max(self.window * 16, 64)
         self.item_payloads: dict[int, Any] = {}
         self.source_exhausted = False
-        self.completions: queue.Queue[_Completion] = queue.Queue()
+        # SimpleQueue avoids queue.Queue.mutex self-deadlock when a POSIX
+        # signal handler calls StopToken.stop() while the main thread is inside
+        # completions.get() / get_nowait() (#114).
+        self.completions: queue.SimpleQueue[_Completion] = queue.SimpleQueue()
         self.unregister_stop: Callable[[], None] | None = None
         self.future_by_idx: dict[int, Future[_Outcome]] = {}
         self.publication = threading.Condition()
