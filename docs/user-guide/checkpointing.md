@@ -28,6 +28,52 @@ How resume works:
 - **One run per checkpoint file:** do not share a single `.ckpt` file between two concurrent runs.
 - **Function-identity fence:** the checkpoint binds to your function's identity. Resuming the same file with a different function raises `CheckpointError` instead of silently returning stale data.
 
+!!! note "Any normal return counts as complete"
+    Pyarallel treats every **normal return** (including `None`, `"partial"`, or a structured status object describing incomplete work) as a successful execution and commits it to the checkpoint. The library cannot infer the application meaning of a returned value, so `result.ok` only tells you that every item returned without raising — not that every item reached your domain's "fully complete" state.
+
+### Terminal Gaps vs. Work That Must Resume
+
+Distinguish between a **terminal result with acceptable gaps** (return it normally so it is committed and skipped on rerun) and **unfinished work that should run again** (raise an application exception so it stays uncommitted):
+
+```python
+from pyarallel import parallel_map
+
+
+class IncompleteEnrichmentError(RuntimeError):
+    """Raised when required upstream data is still missing."""
+
+
+def enrich_company(company: dict) -> dict:
+    profile = fetch_profile(company["id"])
+    filings = fetch_filings(company["id"])
+
+    if filings is None:
+        # Optional: persist useful partial output separately before raising
+        # so the next run can build on it instead of losing it.
+        save_partial_profile(company["id"], profile)
+        raise IncompleteEnrichmentError(f"filings missing for {company['id']}")
+
+    # Terminal result (even if optional fields like `website` are None):
+    # returning it commits the row so future runs skip this company.
+    return {"id": company["id"], "profile": profile, "filings": filings}
+
+
+# Run 1: companies that returned normally are committed; only those that
+# raised IncompleteEnrichmentError remain uncommitted (result.ok is False).
+result = parallel_map(
+    enrich_company,
+    companies,
+    workers=8,
+    checkpoint="enrich.ckpt",
+    checkpoint_key=lambda c: c["id"],
+)
+
+# Run 2 (same command): committed companies load from SQLite with 0 calls;
+# only the previously raised company runs again.
+```
+
+If an item is only blocked temporarily and should be retried *later within the same run* (rather than failing and waiting for a restart), raise [`Defer`](retries-breakers-and-deferral.md#deferring-items-without-failing-defer) instead — deferred items are never committed to the checkpoint if the run stops before they complete.
+
 ## Stable Keys (`checkpoint_key=`)
 
 By default, checkpoint rows are keyed by input position (`0, 1, 2, ...`). If your input list can grow, reorder, or have items prepended between runs, pass `checkpoint_key=` returning a stable `str`, `int`, or `bytes`:
